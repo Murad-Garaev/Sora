@@ -65,11 +65,13 @@ import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -156,7 +158,8 @@ class SuperThreadEngine(
     private var activeTurnJob: Job? = null
     private var activePromptGate: CompletableDeferred<Unit>? = null
     private var idleDebounceJob: Job? = null
-    private var abortedTurn = false
+    private var turnLaunching = false
+    private val abortedTurn = AtomicBoolean(false)
     private var pendingReconfigure = false
     @Volatile
     private var lastCustomProviderIds: Set<String> = emptySet()
@@ -168,6 +171,9 @@ class SuperThreadEngine(
     @Volatile
     private var currentBlueprints: List<BotBlueprint> = emptyList()
 
+    @Volatile
+    private var lastHadEnabledGroups: Boolean? = null
+
     init {
         scope.launch {
             questionCenter.pending.collect { pending ->
@@ -178,7 +184,23 @@ class SuperThreadEngine(
 
     fun updateBlueprints(blueprints: List<BotBlueprint>) {
         currentBlueprints = blueprints
+        val hasEnabledGroupsNow = groupGateway?.currentGroups()?.any { it.enabledInSuper } == true
+        val previous = lastHadEnabledGroups
+        if (previous != null && previous != hasEnabledGroupsNow) {
+            scope.launch { runCatching { reconfigure() } }
+        }
     }
+
+    private fun standaloneBlueprintsForPrompt(): List<BotBlueprint> {
+        val allGroups = groupGateway?.currentGroups().orEmpty()
+        if (allGroups.isEmpty()) return currentBlueprints
+        val selfDeviceId = selfDeviceIdProvider().trim().ifEmpty { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        val groupedBotKeys = buildGroupedBotKeys(allGroups, selfDeviceId)
+        return currentBlueprints.filterNot { bp -> isBotInGroupedSet(bp, groupedBotKeys, selfDeviceId) }
+    }
+
+    private fun buildTurnPrompt(cleanText: String, caller: SuperCallerContext?): String =
+        formatCallerPrompt(cleanText, caller, formatBotsStatusSummary(standaloneBlueprintsForPrompt()))
 
     suspend fun reconfigure() {
         val toClose: SessionHandle? = mutex.withLock {
@@ -242,12 +264,9 @@ class SuperThreadEngine(
         }
     }
 
-    private suspend fun awaitActivePromptReady(currentHandle: SessionHandle) {
-        val (gate, job) = mutex.withLock { activePromptGate to activeTurnJob }
-        gate?.await()
-        if (!currentHandle.isBusy && job?.isActive == true) {
-            job.join()
-        }
+    private sealed interface DispatchAction {
+        data object Launch : DispatchAction
+        data class Wait(val gate: CompletableDeferred<Unit>?, val job: Job?) : DispatchAction
     }
 
     suspend fun send(
@@ -258,19 +277,30 @@ class SuperThreadEngine(
         val cleanText = text.trim()
         require(cleanText.isNotEmpty() || images.isNotEmpty()) { "Prompt must not be empty" }
         ensureLoaded()
-        val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
-        awaitActivePromptReady(currentHandle)
-        ensureConfiguredHandleModel(currentHandle)
-        if (currentHandle.isBusy || _state.value.busy) {
-            steer(cleanText, images, caller)
-            return
+        while (true) {
+            val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
+            ensureConfiguredHandleModel(currentHandle)
+            val launched = tryLaunchOrPrepareWait(
+                currentHandle = currentHandle,
+                promptText = buildTurnPrompt(cleanText, caller),
+                displayUserText = cleanText,
+                reminderTitle = null,
+                images = images,
+            )
+            when (launched) {
+                DispatchAction.Launch -> return
+                is DispatchAction.Wait -> {
+                    launched.gate?.await()
+                    if (currentHandle.isBusy) {
+                        steerLocked(currentHandle, cleanText, images, caller)
+                        return
+                    }
+                    if (launched.job?.isActive == true) {
+                        launched.job.join()
+                    }
+                }
+            }
         }
-        launchTurn(
-            promptText = formatCallerPrompt(cleanText, caller),
-            displayUserText = cleanText,
-            reminderTitle = null,
-            images = images,
-        )
     }
 
     suspend fun steer(
@@ -281,17 +311,37 @@ class SuperThreadEngine(
         val cleanText = text.trim()
         require(cleanText.isNotEmpty() || images.isNotEmpty()) { "Message must not be empty" }
         ensureLoaded()
-        val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
-        awaitActivePromptReady(currentHandle)
-        if (!currentHandle.isBusy && !_state.value.busy) {
-            launchTurn(
-                promptText = formatCallerPrompt(cleanText, caller),
+        while (true) {
+            val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
+            val action = tryLaunchOrPrepareWait(
+                currentHandle = currentHandle,
+                promptText = buildTurnPrompt(cleanText, caller),
                 displayUserText = cleanText,
                 reminderTitle = null,
                 images = images,
             )
-            return
+            when (action) {
+                DispatchAction.Launch -> return
+                is DispatchAction.Wait -> {
+                    action.gate?.await()
+                    if (currentHandle.isBusy) {
+                        steerLocked(currentHandle, cleanText, images, caller)
+                        return
+                    }
+                    if (action.job?.isActive == true) {
+                        action.job.join()
+                    }
+                }
+            }
         }
+    }
+
+    private suspend fun steerLocked(
+        currentHandle: SessionHandle,
+        cleanText: String,
+        images: List<ImagePart>,
+        caller: SuperCallerContext?,
+    ) {
         mutex.withLock {
             val existingStreaming = streamingAssistant
             if (existingStreaming != null &&
@@ -307,7 +357,7 @@ class SuperThreadEngine(
             appendLiveUserMessage(cleanText, reminderTitle = null)
         }
         publishMessagesState()
-        val wirePrompt = formatCallerPrompt(cleanText, caller)
+        val wirePrompt = buildTurnPrompt(cleanText, caller)
         withContext(ioDispatcher) {
             currentHandle.prompt(wirePrompt, images.takeIf { it.isNotEmpty() }, QueueBehavior.Steer)
         }
@@ -317,20 +367,31 @@ class SuperThreadEngine(
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return
         ensureLoaded()
-        val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
-        awaitActivePromptReady(currentHandle)
-        ensureConfiguredHandleModel(currentHandle)
-        if (currentHandle.isBusy || _state.value.busy) {
-            withContext(ioDispatcher) {
-                currentHandle.prompt(cleanText, null, QueueBehavior.FollowUp)
-            }
-        } else {
-            launchTurn(
+        while (true) {
+            val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
+            ensureConfiguredHandleModel(currentHandle)
+            val action = tryLaunchOrPrepareWait(
+                currentHandle = currentHandle,
                 promptText = cleanText,
                 displayUserText = null,
                 reminderTitle = null,
                 images = emptyList(),
             )
+            when (action) {
+                DispatchAction.Launch -> return
+                is DispatchAction.Wait -> {
+                    action.gate?.await()
+                    if (currentHandle.isBusy) {
+                        withContext(ioDispatcher) {
+                            currentHandle.prompt(cleanText, null, QueueBehavior.FollowUp)
+                        }
+                        return
+                    }
+                    if (action.job?.isActive == true) {
+                        action.job.join()
+                    }
+                }
+            }
         }
     }
 
@@ -346,33 +407,50 @@ class SuperThreadEngine(
         val title = reminderName?.takeIf { it.isNotBlank() } ?: "Reminder"
         val bodyPrefix = "[Reminder] $title\nThis is a reminder you set; it is due now.\n\n"
         val displayBody = cleanPrompt.removePrefix(bodyPrefix).trim().ifEmpty { cleanPrompt }
-        val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
-        awaitActivePromptReady(currentHandle)
-        ensureConfiguredHandleModel(currentHandle)
-        if (currentHandle.isBusy || _state.value.busy) {
-            appendLiveUserMessage(displayBody, reminderTitle = title)
-            publishMessagesState()
-            withContext(ioDispatcher) {
-                currentHandle.prompt(wireText, null, QueueBehavior.FollowUp)
-            }
-        } else {
-            launchTurn(
+        while (true) {
+            val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
+            ensureConfiguredHandleModel(currentHandle)
+            val action = tryLaunchOrPrepareWait(
+                currentHandle = currentHandle,
                 promptText = wireText,
                 displayUserText = displayBody,
                 reminderTitle = title,
                 images = emptyList(),
             )
+            when (action) {
+                DispatchAction.Launch -> return
+                is DispatchAction.Wait -> {
+                    action.gate?.await()
+                    if (currentHandle.isBusy) {
+                        mutex.withLock {
+                            appendLiveUserMessage(displayBody, reminderTitle = title)
+                        }
+                        publishMessagesState()
+                        withContext(ioDispatcher) {
+                            currentHandle.prompt(wireText, null, QueueBehavior.FollowUp)
+                        }
+                        return
+                    }
+                    if (action.job?.isActive == true) {
+                        action.job.join()
+                    }
+                }
+            }
         }
     }
 
     suspend fun compact() {
         ensureLoaded()
-        val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
-        if (currentHandle.isBusy || _state.value.busy) return
+        val currentHandle = mutex.withLock {
+            val h = handle ?: error("Super session is unavailable")
+            if (turnLaunching || activeTurnJob?.isActive == true || h.isBusy || _state.value.busy) return
+            h
+        }
         val compacted = withContext(ioDispatcher) {
             currentHandle.compact()
         }
-        val committed = runCatching { sanitizeHistory(currentHandle.history()) }.getOrElse { committedMessages }
+        val fallbackCommitted = mutex.withLock { committedMessages }
+        val committed = runCatching { sanitizeHistory(currentHandle.history()) }.getOrElse { fallbackCommitted }
         val updatedUsage = runCatching { currentHandle.usage() }.getOrNull()
         mutex.withLock {
             committedMessages = committed
@@ -391,11 +469,8 @@ class SuperThreadEngine(
     }
 
     fun abort() {
-        val activeHandle: SessionHandle?
-        synchronized(this) {
-            abortedTurn = true
-            activeHandle = handle
-        }
+        abortedTurn.set(true)
+        val activeHandle = handle
         questionCenter.pending.value.forEach { q ->
             questionCenter.cancel(q.requestId)
         }
@@ -408,7 +483,7 @@ class SuperThreadEngine(
         mutex.withLock {
             idleDebounceJob?.cancel()
             idleDebounceJob = null
-            abortedTurn = true
+            abortedTurn.set(true)
             jobToWait = activeTurnJob
             currentHandle = handle
         }
@@ -451,11 +526,16 @@ class SuperThreadEngine(
             }
         }
 
-        committedMessages = emptyList()
-        liveMessages.clear()
-        streamingAssistant = null
-        activeRunId = null
-        abortedTurn = false
+        mutex.withLock {
+            committedMessages = emptyList()
+            liveMessages.clear()
+            streamingAssistant = null
+            activeRunId = null
+            turnLaunching = false
+            activeTurnJob = null
+            activePromptGate = null
+            abortedTurn.set(false)
+        }
         openFreshOrExistingHandle()
         _dirty.tryEmit(Unit)
     }
@@ -468,10 +548,12 @@ class SuperThreadEngine(
         withContext(ioDispatcher) {
             workspaceDir.mkdirs()
             val overrideFile = File(workspaceDir, "AGENTS.override.md")
-            val target = if (overrideFile.isFile) overrideFile else File(workspaceDir, "AGENTS.md")
+            val defaultFile = File(workspaceDir, "AGENTS.md")
+            val target = if (overrideFile.isFile) overrideFile else defaultFile
             val clean = content.trimEnd()
             if (clean.isBlank()) {
-                if (target.exists()) target.delete()
+                if (overrideFile.exists()) overrideFile.delete()
+                if (defaultFile.exists()) defaultFile.delete()
             } else {
                 val tmp = File(workspaceDir, "${target.name}.tmp")
                 tmp.writeText(content)
@@ -509,7 +591,7 @@ class SuperThreadEngine(
         val (jobToWait, currentHandle) = mutex.withLock {
             idleDebounceJob?.cancel()
             idleDebounceJob = null
-            abortedTurn = true
+            abortedTurn.set(true)
             activeTurnJob to handle
         }
         currentHandle?.abort()
@@ -537,7 +619,7 @@ class SuperThreadEngine(
             val (jobToWait, currentHandle) = mutex.withLock {
                 idleDebounceJob?.cancel()
                 idleDebounceJob = null
-                abortedTurn = true
+                abortedTurn.set(true)
                 activeTurnJob to handle
             }
             currentHandle?.abort()
@@ -620,7 +702,8 @@ class SuperThreadEngine(
                 liveMessages.clear()
                 streamingAssistant = null
                 activeRunId = null
-                abortedTurn = false
+                turnLaunching = false
+                abortedTurn.set(false)
             }
             openFreshOrExistingHandle()
             fallbackNotice
@@ -757,6 +840,7 @@ class SuperThreadEngine(
             }
             val fallbackConfig = override ?: resolveConfiguredModel(initialModelConfig())
             val hasOverride = override != null
+            lastHadEnabledGroups = groupGateway?.currentGroups()?.any { it.enabledInSuper } == true
             val session = sessionFactory.open(
                 workspaceDir = workspaceDir,
                 sessionFile = sessionFile,
@@ -816,20 +900,25 @@ class SuperThreadEngine(
         val archivedCount: Int,
     )
 
-    private suspend fun launchTurn(
+    private suspend fun tryLaunchOrPrepareWait(
+        currentHandle: SessionHandle,
         promptText: String,
         displayUserText: String?,
         reminderTitle: String?,
         images: List<ImagePart>,
-    ) {
-        val currentHandle = mutex.withLock { handle } ?: error("Super session is unavailable")
+    ): DispatchAction {
         val runId = "srun-" + UUID.randomUUID().toString().replace("-", "").take(10)
         val nowMs = clock()
         val promptGate = CompletableDeferred<Unit>()
-        mutex.withLock {
+        var jobToStart: Job? = null
+        val waitAction = mutex.withLock {
+            if (turnLaunching || activeTurnJob?.isActive == true || currentHandle.isBusy) {
+                return@withLock DispatchAction.Wait(activePromptGate, activeTurnJob)
+            }
+            turnLaunching = true
             idleDebounceJob?.cancel()
             idleDebounceJob = null
-            abortedTurn = false
+            abortedTurn.set(false)
             activeRunId = runId
             activePromptGate = promptGate
             liveMessages.clear()
@@ -845,95 +934,105 @@ class SuperThreadEngine(
                 startedAt = nowMs,
                 runId = runId,
             )
+            val lazyJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                var runStatus = RunStatus.DONE
+                var runError: String? = null
+                val gateWatcher = scope.launch(ioDispatcher) {
+                    while (!currentHandle.isBusy && !promptGate.isCompleted) {
+                        delay(2L)
+                    }
+                    promptGate.complete(Unit)
+                }
+                try {
+                    currentHandle.prompt(promptText, images.takeIf { it.isNotEmpty() }, null)
+                    if (abortedTurn.get()) {
+                        runStatus = RunStatus.STOPPED
+                    }
+                } catch (cancelled: CancellationException) {
+                    runStatus = RunStatus.STOPPED
+                    throw cancelled
+                } catch (error: Exception) {
+                    runStatus = RunStatus.FAILED
+                    runError = error.message ?: "Super turn failed"
+                } finally {
+                    gateWatcher.cancel()
+                    promptGate.complete(Unit)
+                    val finishedAt = clock()
+                    val fallbackCommitted = mutex.withLock { committedMessages }
+                    val committed = try {
+                        sanitizeHistory(currentHandle.history())
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        logWarn("SuperThreadEngine", "Failed to read Super history", error)
+                        fallbackCommitted
+                    }
+                    val usage = try {
+                        currentHandle.usage()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        logWarn("SuperThreadEngine", "Failed to read Super usage", error)
+                        null
+                    }
+                    var shouldReconfigure = false
+                    mutex.withLock {
+                        committedMessages = committed
+                        liveMessages.clear()
+                        streamingAssistant = null
+                        activeRunId = null
+                        activeTurnJob = null
+                        turnLaunching = false
+                        if (activePromptGate === promptGate) {
+                            activePromptGate = null
+                        }
+                        if (pendingReconfigure) {
+                            pendingReconfigure = false
+                            shouldReconfigure = true
+                        }
+                    }
+                    syncModelState(currentHandle)
+                    _state.update {
+                        it.copy(
+                            messages = committed,
+                            busy = false,
+                            streamingText = "",
+                            streamingReasoning = "",
+                            streamingSteps = emptyList(),
+                            activeToolText = null,
+                            usage = usage ?: it.usage,
+                            error = runError,
+                            archivedCount = countArchivedFiles(),
+                        )
+                    }
+                    val terminalEvent = if (runStatus == RunStatus.FAILED) {
+                        RuntimeEvent.RunFailed(runId, runError.orEmpty())
+                    } else {
+                        val lastText = committed.lastOrNull { it.role == AssistantRole.ASSISTANT }?.text.orEmpty()
+                        RuntimeEvent.RunFinished(runId, lastText, runStatus, finishedAt)
+                    }
+                    if (!_events.tryEmit(terminalEvent)) {
+                        scope.launch { _events.emit(terminalEvent) }
+                    }
+                    _events.tryEmit(RuntimeEvent.ActivityChanged(runId, null))
+                    _dirty.tryEmit(Unit)
+                    if (shouldReconfigure) {
+                        scope.launch { runCatching { reconfigure() } }
+                    } else {
+                        scheduleIdleMemoryDebounce(currentHandle)
+                    }
+                }
+            }
+            activeTurnJob = lazyJob
+            jobToStart = lazyJob
+            null
         }
+        if (waitAction != null) return waitAction
         publishMessagesState(busy = true, activeToolText = null, error = null)
         _events.tryEmit(RuntimeEvent.RunStarted(runId, nowMs, displayUserText.orEmpty()))
         _events.tryEmit(RuntimeEvent.ActivityChanged(runId, RuntimeActivity.Thinking))
-
-        val job = scope.launch(ioDispatcher) {
-            var runStatus = RunStatus.DONE
-            var runError: String? = null
-            try {
-                promptGate.complete(Unit)
-                currentHandle.prompt(promptText, images.takeIf { it.isNotEmpty() }, null)
-                if (abortedTurn) {
-                    runStatus = RunStatus.STOPPED
-                }
-            } catch (cancelled: CancellationException) {
-                runStatus = RunStatus.STOPPED
-                throw cancelled
-            } catch (error: Exception) {
-                runStatus = RunStatus.FAILED
-                runError = error.message ?: "Super turn failed"
-            } finally {
-                promptGate.complete(Unit)
-                val finishedAt = clock()
-                val committed = try {
-                    sanitizeHistory(currentHandle.history())
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    logWarn("SuperThreadEngine", "Failed to read Super history", error)
-                    committedMessages
-                }
-                val usage = try {
-                    currentHandle.usage()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    logWarn("SuperThreadEngine", "Failed to read Super usage", error)
-                    null
-                }
-                var shouldReconfigure = false
-                mutex.withLock {
-                    committedMessages = committed
-                    liveMessages.clear()
-                    streamingAssistant = null
-                    activeRunId = null
-                    activeTurnJob = null
-                    if (activePromptGate === promptGate) {
-                        activePromptGate = null
-                    }
-                    if (pendingReconfigure) {
-                        pendingReconfigure = false
-                        shouldReconfigure = true
-                    }
-                }
-                syncModelState(currentHandle)
-                _state.update {
-                    it.copy(
-                        messages = committed,
-                        busy = false,
-                        streamingText = "",
-                        streamingReasoning = "",
-                        streamingSteps = emptyList(),
-                        activeToolText = null,
-                        usage = usage ?: it.usage,
-                        error = runError,
-                        archivedCount = countArchivedFiles(),
-                    )
-                }
-                val terminalEvent = if (runStatus == RunStatus.FAILED) {
-                    RuntimeEvent.RunFailed(runId, runError.orEmpty())
-                } else {
-                    val lastText = committed.lastOrNull { it.role == AssistantRole.ASSISTANT }?.text.orEmpty()
-                    RuntimeEvent.RunFinished(runId, lastText, runStatus, finishedAt)
-                }
-                if (!_events.tryEmit(terminalEvent)) {
-                    scope.launch { _events.emit(terminalEvent) }
-                }
-                _events.tryEmit(RuntimeEvent.ActivityChanged(runId, null))
-                _dirty.tryEmit(Unit)
-                if (shouldReconfigure) {
-                    scope.launch { runCatching { reconfigure() } }
-                } else {
-                    scheduleIdleMemoryDebounce(currentHandle)
-                }
-            }
-        }
-        mutex.withLock {
-            activeTurnJob = job
-        }
+        jobToStart?.start()
+        return DispatchAction.Launch
     }
 
     private suspend fun onSessionEvent(session: SessionHandle, event: SessionEvent) {
@@ -967,8 +1066,12 @@ class SuperThreadEngine(
 
     private suspend fun onAgentEvent(agentEvent: AgentEvent) {
         val nowMs = clock()
-        val runId = activeRunId.orEmpty()
+        val runId = mutex.withLock { activeRunId.orEmpty() }
         when (agentEvent) {
+            is AgentEvent.AgentStart -> {
+                mutex.withLock { activePromptGate }?.complete(Unit)
+            }
+
             is AgentEvent.MessageStart -> {
                 if (agentEvent.message.asLlmMessage() is UserMessage) {
                     val flushed = mutex.withLock {
@@ -1265,13 +1368,13 @@ class SuperThreadEngine(
                     profile = platformProfile,
                     multiDevice = multiDeviceModeProvider(),
                     hostDeviceName = hostDeviceNameProvider(),
-                    blueprints = currentBlueprints,
+                    blueprints = standaloneBlueprints,
                     hasEnabledGroups = enabledGroups.isNotEmpty(),
                 ),
             ),
         )
         put("available_bots", wrapPromptSection("available_bots", formatAvailableBots(standaloneBlueprints)))
-        if (groupGateway != null || enabledGroups.isNotEmpty()) {
+        if (enabledGroups.isNotEmpty()) {
             put(
                 "available_groups",
                 wrapPromptSection("available_groups", formatAvailableGroups(enabledGroups, currentBlueprints, selfDeviceId)),
@@ -1417,6 +1520,7 @@ class SuperThreadEngine(
                 if (bot.capabilities.screenTools) add("screen=yes")
                 if (bot.capabilities.miniappTools) add("miniapp=yes")
                 if (bot.capabilities.browserTools) add("browser=yes")
+                bot.capabilities.systemShell?.takeIf { it.isNotBlank() }?.let { add("system_shell=$it") }
                 if (bot.capabilities.disabledBaseTools.isNotEmpty()) {
                     add("disabled_base=${bot.capabilities.disabledBaseTools.take(MAX_CAP_ITEMS).joinToString(",")}")
                 }
@@ -1425,8 +1529,6 @@ class SuperThreadEngine(
                 append("- ref: ").append(bot.ref)
                 append(" | name: ").append(bot.name)
                 append(" | device: ").append(deviceLabel)
-                append(" | online=").append(if (bot.online) "yes" else "no")
-                append(" | state=").append(if (bot.busy) "busy" else "idle")
                 bot.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
                     append(" | group=").append(groupName)
                     bot.groupWorkingDir?.takeIf { it.isNotBlank() }?.let { dir ->
@@ -1498,20 +1600,50 @@ class SuperThreadEngine(
             "group",
         )
 
-        private val CALLER_HEADER_REGEX = Regex("^\\[super_caller [^\\]]+\\]\\n?")
+        private fun formatBotsStatusSummary(blueprints: List<BotBlueprint>): String? {
+            val enabled = blueprints.filter { it.enabledInSuper }
+            if (enabled.isEmpty()) return null
+            val entries = enabled.joinToString(", ") { bot ->
+                val state = when {
+                    !bot.online -> "offline"
+                    bot.busy -> "busy"
+                    else -> "idle"
+                }
+                "${bot.name}(${bot.ref}):$state"
+            }
+            return "[bots_status $entries]"
+        }
 
-        private fun formatCallerPrompt(cleanText: String, caller: SuperCallerContext?): String {
-            if (caller == null || caller.deviceId.isBlank()) return cleanText
-            val safeName = caller.deviceName.replace("\"", "'").replace("]", ")").trim().ifEmpty { caller.deviceId }
-            val safePlatform = caller.platform.replace("\"", "'").replace("]", ")").trim().ifEmpty { "unknown" }
-            val header = """[super_caller device="$safeName" platform="$safePlatform" id="${caller.deviceId}"]"""
-            return if (cleanText.isEmpty()) header else "$header\n$cleanText"
+        private val CALLER_HEADER_REGEX = Regex("^\\[super_caller [^\\]]+\\]\\n?")
+        private val BOTS_STATUS_HEADER_REGEX = Regex("^\\[bots_status [^\\]]+\\]\\n?")
+
+        private fun formatCallerPrompt(
+            cleanText: String,
+            caller: SuperCallerContext?,
+            botsStatusLine: String? = null,
+        ): String {
+            val headers = buildList {
+                if (caller != null && caller.deviceId.isNotBlank()) {
+                    val safeName = caller.deviceName.replace("\"", "'").replace("]", ")").trim().ifEmpty { caller.deviceId }
+                    val safePlatform = caller.platform.replace("\"", "'").replace("]", ")").trim().ifEmpty { "unknown" }
+                    add("""[super_caller device="$safeName" platform="$safePlatform" id="${caller.deviceId}"]""")
+                }
+                botsStatusLine?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            if (headers.isEmpty()) return cleanText
+            val prefix = headers.joinToString("\n")
+            return if (cleanText.isEmpty()) prefix else "$prefix\n$cleanText"
         }
 
         fun sanitizeHistory(messages: List<AssistantMessage>): List<AssistantMessage> =
             messages.map { msg ->
-                if (msg.role == AssistantRole.USER && msg.text.startsWith("[super_caller ")) {
-                    msg.copy(text = msg.text.replaceFirst(CALLER_HEADER_REGEX, ""))
+                if (msg.role == AssistantRole.USER &&
+                    (msg.text.startsWith("[super_caller ") || msg.text.startsWith("[bots_status "))
+                ) {
+                    val cleaned = msg.text
+                        .replaceFirst(CALLER_HEADER_REGEX, "")
+                        .replaceFirst(BOTS_STATUS_HEADER_REGEX, "")
+                    if (cleaned != msg.text) msg.copy(text = cleaned) else msg
                 } else {
                     msg
                 }
@@ -1524,7 +1656,7 @@ class SuperThreadEngine(
             blueprints: List<BotBlueprint> = emptyList(),
             hasEnabledGroups: Boolean = false,
         ): String {
-            val activeTeam = if (multiDevice) blueprints.filter { it.enabledInSuper && it.online } else emptyList()
+            val activeTeam = if (multiDevice) blueprints.filter { it.enabledInSuper } else emptyList()
             val canDelegateScreen = profile.hasScreenAutomation || activeTeam.any { it.capabilities.screenTools }
             val canDelegateMiniapps = profile.hasMiniapps || activeTeam.any { it.capabilities.miniappTools }
             val canDelegatePlugins = profile.hasPlugins || activeTeam.any { it.capabilities.plugins.isNotEmpty() }
@@ -1554,14 +1686,10 @@ class SuperThreadEngine(
             $identityLine
             - Respond quickly and naturally. Handle light conversation, $directCapabilities directly without delegating.
             - You also have read-only local query tools (read, ls, grep, find) with explicit absolute paths to inspect $deviceLocation files and environment before answering or delegating. Do not fabricate file edits or shell outputs—delegate $delegateCapabilities to a suitable enabled bot from <available_bots> using the bot tool.
-            - Each Bot owns a single persistent conversation session. Use bot(action=list) whenever you need to check active dispatches or inspect a Bot's busy state after resets or compaction.
-            - Dispatch work directly to a Bot with bot(action=send, bot=..., message=...). If the Bot is idle, it runs immediately; if busy, your dispatch is queued FIFO on that Bot and starts after its current turn finishes. Use bot(action=steer) only when urgent mid-turn course correction is needed.
-            - Forward user-provided images, local file paths, or bot-artifact:// URIs via bot(action=send, attachments=[...]) when a Bot needs them.
-            - bot(action=send) runs asynchronously and returns immediately. Acknowledge dispatch clearly and never claim a task finished before receiving its completion receipt.
-            - When a dispatched Bot asks the user a question (ask_user_question), the user can answer directly in either Sora or that Bot's chat UI. Do not call bot(action=answer|dismiss) unless you receive a [Bot waiting-input timeout] notice handing the decision to you; whenever you decide after a timeout, report your decision clearly to the user.
+            - bot(action=send) runs asynchronously and returns immediately. Acknowledge dispatch clearly and never claim a task finished before receiving its completion receipt. If you decide on a Bot question after a [Bot waiting-input timeout] notice, report your decision clearly to the user.
             - When a Bot produces files, images, videos, or html reports (returned as bot-artifact://<botRef>/<artifactId> URIs), call present(items=[...]) with those bot-artifact:// paths so the user gets native rich preview cards. Do not fabricate local file paths for remote artifacts.
         """.trimIndent() + if (hasEnabledGroups) {
-                "\n- Coordinated multi-bot teams listed in <available_groups> handle tasks via group(action=list|send|inspect|stop). Bots belonging to a team are omitted from <available_bots> so work flows cleanly through their team."
+                "\n- Coordinated multi-bot teams listed in <available_groups> handle tasks via group(action=list|send|steer|inspect|stop|answer|dismiss). Bots belonging to a team are omitted from <available_bots> so work flows cleanly through their team."
             } else {
                 ""
             }
@@ -1641,7 +1769,7 @@ class SuperThreadEngine(
                             addAll(timerFactory(timerService(), superTimerBinding))
                             addAll(extraTools())
                             add(botOrchestrationTool(botGateway))
-                            if (groupGateway != null) {
+                            if (groupGateway != null && groupGateway.currentGroups().any { it.enabledInSuper }) {
                                 add(groupOrchestrationTool(groupGateway, blueprintsProvider, selfDeviceIdProvider))
                             }
                         }

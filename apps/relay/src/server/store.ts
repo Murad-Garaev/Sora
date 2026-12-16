@@ -653,7 +653,12 @@ export class RelayStore {
 
   superHost(): SuperHostInfo | null {
     const row = this.db
-      .prepare('SELECT device_id, epoch, updated_at, updated_by FROM super_host WHERE singleton_id = 1')
+      .prepare(
+        `SELECT s.device_id, s.epoch, s.updated_at, s.updated_by
+         FROM super_host s
+         INNER JOIN devices d ON d.id = s.device_id AND d.revoked = 0
+         WHERE s.singleton_id = 1`,
+      )
       .get() as { device_id: string | null; epoch: number; updated_at: number; updated_by: string | null } | undefined
     if (!row || !row.device_id) return null
     const snap = this.db
@@ -670,6 +675,49 @@ export class RelayStore {
       info.snapshotUpdatedAt = snap.updated_at
     }
     return info
+  }
+
+  failoverOrClearSuperHost(
+    droppingDeviceId: string,
+    candidateDeviceId: string | null,
+    now: number,
+  ): { superHost: SuperHostInfo | null; changed: boolean } {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = this.db
+        .prepare('SELECT device_id, epoch FROM super_host WHERE singleton_id = 1')
+        .get() as { device_id: string | null; epoch: number } | undefined
+      if (!existing || existing.device_id !== droppingDeviceId) {
+        this.db.exec('COMMIT')
+        return { superHost: this.superHost(), changed: false }
+      }
+      let nextDeviceId: string | null = null
+      if (candidateDeviceId) {
+        const cand = this.db
+          .prepare('SELECT id, revoked FROM devices WHERE id = ?')
+          .get(candidateDeviceId) as { id: string; revoked: number } | undefined
+        if (cand && cand.revoked === 0) {
+          nextDeviceId = cand.id
+        }
+      }
+      const snap = this.db
+        .prepare('SELECT epoch FROM super_state_snapshots WHERE singleton_id = 1')
+        .get() as { epoch: number } | undefined
+      const baseEpoch = Math.max(existing.epoch ?? 0, snap?.epoch ?? 0)
+      const nextEpoch = baseEpoch + 1
+      this.db
+        .prepare(
+          'UPDATE super_host SET device_id = ?, epoch = ?, updated_at = ?, updated_by = NULL WHERE singleton_id = 1',
+        )
+        .run(nextDeviceId, nextEpoch, now)
+      this.db.exec('COMMIT')
+      return { superHost: this.superHost(), changed: true }
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {}
+      throw error
+    }
   }
 
   setSuperHost(

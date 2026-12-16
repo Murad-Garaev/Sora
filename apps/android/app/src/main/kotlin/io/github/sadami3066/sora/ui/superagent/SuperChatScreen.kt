@@ -172,6 +172,7 @@ internal fun SuperChatScreen(
     var overlayHeightPx by remember { mutableIntStateOf(0) }
     var archiveConfirmOpen by rememberSaveable { mutableStateOf(false) }
     var takeoverConfirmOpen by rememberSaveable { mutableStateOf(false) }
+    var forceTakeoverConfirmOpen by rememberSaveable { mutableStateOf(false) }
     var usageSheetOpen by remember { mutableStateOf(false) }
     var pendingLocalSend by remember { mutableStateOf(false) }
     var attachmentSheetOpen by remember { mutableStateOf(false) }
@@ -326,6 +327,7 @@ internal fun SuperChatScreen(
             },
             modifier = Modifier.padding(top = with(density) { stableStatusTopPx.toDp() }),
             usage = ui.thread.usage,
+            archiveEnabled = !ui.hostStatus.isReadOnlyOffline && !ui.thread.busy,
             onOpenUsage = {
                 keyboard?.hide()
                 usageSheetOpen = true
@@ -378,22 +380,69 @@ internal fun SuperChatScreen(
                 }
             }
         } else if (ui.hostStatus.mode == io.github.sadami3066.sora.runtime.SuperHostMode.HANDOVER_SWITCHING) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface)
-                    .padding(horizontal = DdSpacing.ScreenHorizontal, vertical = DdSpacing.Sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
-            ) {
-                DdSpinner(size = 14.dp, strokeWidth = 1.8.dp, color = colors.accent)
-                Text(
-                    text = stringResource(R.string.super_host_switching),
-                    style = DdType.bodySmall,
-                    color = colors.inkSecondary,
-                )
+            if (ui.hostStatus.noticeKind == io.github.sadami3066.sora.runtime.SuperHostNoticeKind.SYNC_FAILED) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .padding(horizontal = DdSpacing.ScreenHorizontal, vertical = DdSpacing.Sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
+                ) {
+                    Text(
+                        text = stringResource(R.string.super_host_sync_failed),
+                        style = DdType.bodySmall,
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DdTextAction(
+                        text = stringResource(R.string.super_host_retry),
+                        onClick = viewModel::retryHostConnection,
+                        color = colors.inkSecondary,
+                    )
+                    DdTextAction(
+                        text = stringResource(R.string.super_host_force_takeover),
+                        onClick = { forceTakeoverConfirmOpen = true },
+                        color = colors.accent,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .padding(horizontal = DdSpacing.ScreenHorizontal, vertical = DdSpacing.Sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
+                ) {
+                    DdSpinner(size = 14.dp, strokeWidth = 1.8.dp, color = colors.accent)
+                    Text(
+                        text = stringResource(
+                            if (ui.hostStatus.noticeKind == io.github.sadami3066.sora.runtime.SuperHostNoticeKind.SYNCING_SNAPSHOT) {
+                                R.string.super_host_syncing_snapshot
+                            } else {
+                                R.string.super_host_switching
+                            },
+                        ),
+                        style = DdType.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                }
             }
         } else if (!ui.hostStatus.notice.isNullOrBlank()) {
+            val noticeText = when (ui.hostStatus.noticeKind) {
+                io.github.sadami3066.sora.runtime.SuperHostNoticeKind.MODEL_FALLBACK ->
+                    stringResource(
+                        R.string.super_host_model_fallback,
+                        ui.hostStatus.noticeArg ?: ui.hostStatus.notice.orEmpty(),
+                    )
+                io.github.sadami3066.sora.runtime.SuperHostNoticeKind.MESH_UPGRADE ->
+                    stringResource(
+                        R.string.super_host_mesh_upgrade_notice,
+                        ui.hostStatus.noticeArg.orEmpty(),
+                    )
+                else -> ui.hostStatus.notice.orEmpty()
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -403,7 +452,7 @@ internal fun SuperChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(DdSpacing.Sm),
             ) {
                 Text(
-                    text = stringResource(R.string.super_host_model_fallback, ui.hostStatus.notice.orEmpty()),
+                    text = noticeText,
                     style = DdType.bodySmall,
                     color = colors.inkSecondary,
                     modifier = Modifier.weight(1f),
@@ -678,7 +727,7 @@ internal fun SuperChatScreen(
     if (usageSheetOpen) {
         val currentUsage = ui.thread.usage
         if (currentUsage != null) {
-            val canCompact = ui.thread.ready && !ui.thread.busy && ui.messages.isNotEmpty()
+            val canCompact = !ui.hostStatus.isReadOnlyOffline && ui.thread.ready && !ui.thread.busy && ui.messages.isNotEmpty()
             UsageSheet(
                 usage = currentUsage,
                 compactionTriggerPercent = compactionTriggerPercent,
@@ -738,6 +787,34 @@ internal fun SuperChatScreen(
                     onClick = {
                         takeoverConfirmOpen = false
                         viewModel.takeOverAsLocalHost()
+                    },
+                )
+            },
+        )
+    }
+
+    if (forceTakeoverConfirmOpen) {
+        DdDialog(
+            onDismissRequest = { forceTakeoverConfirmOpen = false },
+            title = stringResource(R.string.super_host_force_takeover_title),
+            content = {
+                DdText(
+                    text = stringResource(R.string.super_host_force_takeover_body),
+                    style = DdType.body,
+                    color = colors.inkSecondary,
+                )
+            },
+            actions = {
+                DdTextAction(
+                    text = stringResource(R.string.super_worker_cancel),
+                    onClick = { forceTakeoverConfirmOpen = false },
+                )
+                DdTextAction(
+                    text = stringResource(R.string.super_host_force_takeover),
+                    color = colors.accent,
+                    onClick = {
+                        forceTakeoverConfirmOpen = false
+                        viewModel.forceTakeoverWithoutSnapshot()
                     },
                 )
             },

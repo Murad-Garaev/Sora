@@ -148,6 +148,7 @@
     <string name="super_host_offline">离线</string>
     <string name="super_host_need_online">设备在线后才能设为主设备</string>
     <string name="super_host_need_update">需先更新该设备上的应用</string>
+    <string name="super_host_remote_disabled">该设备已关闭远程接入</string>
     <string name="super_host_switching">正在切换主设备…</string>
     <string name="super_host_offline_banner">主设备「%1$s」当前离线，正在浏览最近记录</string>
     <string name="super_host_retry">重试</string>
@@ -159,5 +160,12 @@
     <string name="super_host_offline_takeover_body">原主设备当前离线。切换后将从最近同步的记录在「%1$s」上继续对话，是否继续？</string>
     <string name="super_host_confirm_switch">设为主设备</string>
     <string name="super_host_model_fallback">原模型（%1$s）未在此设备配置，已自动切换为当前设备默认模型。</string>
+    <string name="super_host_mesh_upgrade_notice">以下在线设备版本较旧，建议升级以获得完整多端同步：%1$s</string>
+    <string name="super_host_syncing_snapshot">正在同步 Sora 状态快照…</string>
+    <string name="super_host_sync_failed">多次尝试后仍未能同步 Sora 状态备份。</string>
+    <string name="super_host_force_takeover">强制直接接管</string>
+    <string name="super_host_force_takeover_title">忽略最近备份直接启动？</string>
+    <string name="super_host_force_takeover_body">暂时无法拉取最新同步备份。强行接管将使用当前设备上的本地状态继续运行。</string>
+    <string name="super_team_readonly_offline">主设备当前离线或正在切换，助手开关暂不可编辑</string>
     <string name="super_app_icon_section">应用图标</string>
 </resources>

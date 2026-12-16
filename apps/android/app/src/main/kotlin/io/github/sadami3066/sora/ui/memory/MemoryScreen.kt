@@ -591,6 +591,7 @@ internal fun MemoryScreen(
 internal fun localizedBlockTitle(block: MemoryBlock, resources: Resources): String {
     val resId = when (block.slug) {
         "self_profile" -> R.string.memory_builtin_self_profile_title
+        "communication_style" -> R.string.memory_builtin_communication_style_title
         "relationships" -> R.string.memory_builtin_relationships_title
         "preferences_boundaries" -> R.string.memory_builtin_preferences_boundaries_title
         "life_rhythm_health" -> R.string.memory_builtin_life_rhythm_health_title
@@ -604,6 +605,7 @@ internal fun localizedBlockTitle(block: MemoryBlock, resources: Resources): Stri
 internal fun localizedBlockPurpose(block: MemoryBlock, resources: Resources): String {
     val resId = when (block.slug) {
         "self_profile" -> R.string.memory_builtin_self_profile_purpose
+        "communication_style" -> R.string.memory_builtin_communication_style_purpose
         "relationships" -> R.string.memory_builtin_relationships_purpose
         "preferences_boundaries" -> R.string.memory_builtin_preferences_boundaries_purpose
         "life_rhythm_health" -> R.string.memory_builtin_life_rhythm_health_purpose

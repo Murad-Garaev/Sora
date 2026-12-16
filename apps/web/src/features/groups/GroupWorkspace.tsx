@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { IconArrowForwardUp, IconFolder } from "@tabler/icons-react";
 import type {
@@ -21,12 +21,13 @@ import { replyStreamKey, useGroupStore } from "../../stores/groupStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
-import { IconButton } from "../../ui";
+import { ContextMenu, ContextMenuItem, IconButton } from "../../ui";
 import { AskQuestionCard } from "../chat/AskQuestionCard";
 import { Composer } from "../chat/Composer";
 import { MarkdownView } from "../chat/MarkdownView";
 import { PresentCard } from "../chat/PresentCard";
 import { useChatScroll } from "../chat/scrollPolicy";
+import { useScopedSelection } from "../chat/useScopedSelection";
 import { BotAvatar, BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
 import { GroupAvatar } from "./GroupAvatar";
 import {
@@ -140,6 +141,68 @@ function toHostPendingQuestion(q: GroupReplyQuestionDto): HostPendingQuestionDto
   };
 }
 
+function GroupUserBubbleMenu({
+  text,
+  onQuote,
+  children,
+}: {
+  text: string;
+  onQuote: (snippet: string) => void;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const {
+    containerRef,
+    selectedText,
+    captureSelection,
+    handleMenuOpenChange,
+    resolveCopyText,
+    resolveQuoteText,
+  } = useScopedSelection();
+  const trimmed = text.trim();
+  const copyValue = resolveCopyText(trimmed);
+  const quoteValue = resolveQuoteText(trimmed, 400);
+
+  return (
+    <ContextMenu
+      onOpenChange={handleMenuOpenChange}
+      trigger={
+        <div
+          ref={containerRef}
+          onContextMenuCapture={captureSelection}
+          className="max-w-[82%] rounded-[18px] rounded-br-[4px] px-3.5 py-2 text-[13.5px] leading-[1.55] whitespace-pre-wrap"
+          style={{
+            background: "var(--pi-user-bubble)",
+            border: "1px solid var(--pi-user-bubble-border)",
+            color: "var(--pi-ink)",
+          }}
+        >
+          {children}
+        </div>
+      }
+    >
+      <ContextMenuItem
+        icon={<BrandIcon name="action/copy" size={14} />}
+        label={t("chat.copy")}
+        disabled={!copyValue && !selectedText}
+        onSelect={() => {
+          const val = resolveCopyText(trimmed);
+          if (val) void navigator.clipboard?.writeText(val);
+        }}
+      />
+      <ContextMenuItem
+        icon={<BrandIcon name="action/quote" size={14} />}
+        label={t("group.quote")}
+        disabled={!quoteValue && !selectedText}
+        onSelect={() => {
+          const val = resolveQuoteText(trimmed, 400);
+          if (val) onQuote(val);
+        }}
+      />
+    </ContextMenu>
+  );
+}
+
 function GroupReplyBlock({
   groupId,
   reply,
@@ -181,6 +244,14 @@ function GroupReplyBlock({
   const [forwardMenuOpen, setForwardMenuOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const forwardMenuRef = useRef<HTMLDivElement | null>(null);
+  const {
+    containerRef: replySelectionRef,
+    selectedText: replySelectedText,
+    captureSelection: captureReplySelection,
+    handleMenuOpenChange: handleReplyMenuOpenChange,
+    resolveCopyText: resolveReplyCopyText,
+    resolveQuoteText: resolveReplyQuoteText,
+  } = useScopedSelection();
 
   useEffect(() => {
     return () => {
@@ -469,49 +540,77 @@ function GroupReplyBlock({
         </div>
 
         {hasBubbleContent ? (
-          <div className="pi-bot-bubble inline-block max-w-full px-3.5 py-2.5">
-            {localizedError && (
+          <ContextMenu
+            onOpenChange={handleReplyMenuOpenChange}
+            trigger={
               <div
-                className="mb-1.5 text-[12px]"
-                style={{
-                  color:
-                    reply.status === "aborted" ? "var(--pi-ink-tertiary)" : "var(--pi-danger)",
-                }}
+                ref={replySelectionRef}
+                onContextMenuCapture={captureReplySelection}
+                className="pi-bot-bubble inline-block max-w-full px-3.5 py-2.5"
               >
-                {localizedError}
-              </div>
-            )}
+                {localizedError && (
+                  <div
+                    className="mb-1.5 text-[12px]"
+                    style={{
+                      color:
+                        reply.status === "aborted" ? "var(--pi-ink-tertiary)" : "var(--pi-danger)",
+                    }}
+                  >
+                    {localizedError}
+                  </div>
+                )}
 
-            {displayText && (
-              <div className="text-[13.5px] leading-[1.6]">
-                <MarkdownView content={displayText} />
-              </div>
-            )}
+                {displayText && (
+                  <div className="text-[13.5px] leading-[1.6]">
+                    <MarkdownView content={displayText} />
+                  </div>
+                )}
 
-            {reply.cards.length > 0 && (
-              <div className="mt-1.5 space-y-1.5">
-                {reply.cards.map((card, i) => (
-                  <GroupCardRenderer
-                    key={i}
-                    card={card}
-                    sessionId={reply.sessionId ?? ""}
-                    groupId={groupId}
-                    botRef={reply.botRef}
-                  />
-                ))}
-              </div>
-            )}
+                {reply.cards.length > 0 && (
+                  <div className="mt-1.5 space-y-1.5">
+                    {reply.cards.map((card, i) => (
+                      <GroupCardRenderer
+                        key={i}
+                        card={card}
+                        sessionId={reply.sessionId ?? ""}
+                        groupId={groupId}
+                        botRef={reply.botRef}
+                      />
+                    ))}
+                  </div>
+                )}
 
-            {reply.pendingQuestion && (
-              <div className="mt-2">
-                <AskQuestionCard
-                  question={toHostPendingQuestion(reply.pendingQuestion)}
-                  onSubmit={onAnswerQuestion}
-                  onDismiss={onCancelQuestion}
-                />
+                {reply.pendingQuestion && (
+                  <div className="mt-2">
+                    <AskQuestionCard
+                      question={toHostPendingQuestion(reply.pendingQuestion)}
+                      onSubmit={onAnswerQuestion}
+                      onDismiss={onCancelQuestion}
+                    />
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            }
+          >
+            <ContextMenuItem
+              icon={<BrandIcon name="action/copy" size={14} />}
+              label={t("chat.copy")}
+              disabled={!resolveReplyCopyText(displayText.trim()) && !replySelectedText}
+              onSelect={() => {
+                const text = resolveReplyCopyText(displayText.trim());
+                if (text) void navigator.clipboard?.writeText(text);
+              }}
+            />
+            <ContextMenuItem
+              icon={<BrandIcon name="action/quote" size={14} />}
+              label={t("group.quote")}
+              disabled={!resolveReplyQuoteText(displayText.trim(), 400) && !replySelectedText}
+              onSelect={() => {
+                const text = resolveReplyQuoteText(displayText.trim(), 400);
+                if (text) onQuote(text);
+              }}
+            />
+          </ContextMenu>
         ) : isWaitingInProgress ? (
           <div
             className="flex flex-wrap items-center gap-2 py-0.5 text-[12px]"
@@ -1183,12 +1282,11 @@ export function GroupWorkspace({
               messages.map((msg) => (
                 <div key={msg.id} className="space-y-2.5">
                   <div className="flex flex-col items-end gap-1">
-                    <div
-                      className="max-w-[82%] rounded-[18px] rounded-br-[4px] px-3.5 py-2 text-[13.5px] leading-[1.55] whitespace-pre-wrap"
-                      style={{
-                        background: "var(--pi-user-bubble)",
-                        border: "1px solid var(--pi-user-bubble-border)",
-                        color: "var(--pi-ink)",
+                    <GroupUserBubbleMenu
+                      text={msg.text}
+                      onQuote={(snippet) => {
+                        setQuotedText(composerKey, snippet);
+                        textareaRef.current?.focus();
                       }}
                     >
                       {msg.text && renderUserText(msg)}
@@ -1294,7 +1392,7 @@ export function GroupWorkspace({
                           })}
                         </div>
                       )}
-                    </div>
+                    </GroupUserBubbleMenu>
                     {msg.createdAt > 0 && (
                       <span
                         className="px-1 text-[10.5px] tabular-nums"

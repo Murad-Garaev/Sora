@@ -295,6 +295,7 @@ internal fun AppShell(
             scope = scope,
             strings = shellConversationStrings,
             switchSuperHost = graph::switchSuperHost,
+            groupsFlow = graph.groupCoordinator?.groups ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
         )
     }
     LaunchedEffect(shellConversationStrings) {

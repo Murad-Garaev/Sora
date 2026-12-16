@@ -74,6 +74,8 @@ import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.RuntimeHooks
 import io.github.sadami3066.sora.runtime.SdkCredentialStore
 import io.github.sadami3066.sora.runtime.SessionBinding
+import io.github.sadami3066.sora.runtime.SessionCloseReason
+import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.SkillCatalog
 import io.github.sadami3066.sora.runtime.SkillSourceDir
 import io.github.sadami3066.sora.runtime.SuperRuntime
@@ -109,6 +111,7 @@ import io.github.sadami3066.sora.runtime.todoWriteTool
 import io.github.sadami3066.sora.sdk.ai.http.defaultClient
 import io.github.sadami3066.sora.sdk.ai.http.okHttpTransport
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
+import io.github.sadami3066.sora.sdk.coding.session.SessionEvent
 import io.github.sadami3066.sora.sdk.coding.settings.CompactionSettings
 import io.github.sadami3066.sora.sdk.mcp.oauth.FileMcpTokenStore
 import io.github.sadami3066.sora.web.DeepSeekWebProvider
@@ -484,6 +487,9 @@ class SoraController(
             localBotExists = { botId -> botRegistry.findBotById(botId) != null },
             localDeviceIdProvider = ::currentSelfDeviceId,
             localDeviceNameProvider = { settingsStore.current().deviceName },
+            groupExists = { gid ->
+                groupCoordinatorLazy.isInitialized() && groupCoordinator.groups.value.any { it.id == gid }
+            },
         )
     }
     val remoteFileClient: RemoteFileClient by lazy {
@@ -784,6 +790,10 @@ class SoraController(
                 else emptyList()
             },
             attachmentRootProvider = { File(paths.homeDir, "group-artifacts") },
+            artifactResolver = { ref ->
+                if (localSuperOrchestratorLazy.isInitialized()) localSuperOrchestratorLazy.value.resolveArtifactFile(ref)
+                else null
+            },
             imageNormalizer = { file ->
                 val part = normalizeImageFile(file) ?: return@GroupCoordinatorSuperGateway null
                 io.github.sadami3066.sora.runtime.GroupMessageImage(
@@ -832,6 +842,7 @@ class SoraController(
             groupReminderDelivery = { groupId, targetMemberBotRefs, text, _ ->
                 groupCoordinator.deliverScheduledReminder(groupId, targetMemberBotRefs, text)
             },
+            groupGateway = resolvedGroupGateway,
             threadEngineFactory = { gateway, cardExists, artifactResolver ->
                 SuperThreadEngine(
                     superDir = paths.superDir,
@@ -852,7 +863,12 @@ class SoraController(
                         },
                         botGateway = gateway,
                         botTargetValidator = { targetBotId ->
-                            botRegistry.findBotById(targetBotId) != null
+                            val gid = SuperRuntime.groupIdFromTimerTarget(targetBotId)
+                            if (gid != null) {
+                                groupCoordinatorLazy.isInitialized() && groupCoordinator.groups.value.any { it.id == gid }
+                            } else {
+                                botRegistry.findBotById(targetBotId) != null
+                            }
                         },
                         cardExists = cardExists,
                         artifactResolver = artifactResolver,
@@ -874,7 +890,12 @@ class SoraController(
                                     binding = binding,
                                     scope = TimerToolScope.SORA_AND_BOTS,
                                     botTargetValidator = { targetBotId ->
-                                        botRegistry.findBotById(targetBotId) != null
+                                        val gid = SuperRuntime.groupIdFromTimerTarget(targetBotId)
+                                        if (gid != null) {
+                                            groupCoordinatorLazy.isInitialized() && groupCoordinator.groups.value.any { it.id == gid }
+                                        } else {
+                                            botRegistry.findBotById(targetBotId) != null
+                                        }
                                     },
                                     hasCalendarTool = false,
                                     federatedGateway = federatedTimerGateway,
@@ -933,12 +954,16 @@ class SoraController(
             }
             scope.launch {
                 sora.hostStatus.collect { st ->
-                    _superHostChangedBridge.tryEmit("${st.mode.name}:${st.hostDeviceId.orEmpty()}:${st.epoch}:${st.hostOnline}")
+                    _superHostChangedBridge.tryEmit(
+                        "${st.mode.name}:${st.hostDeviceId.orEmpty()}:${st.epoch}:${st.hostOnline}:${st.noticeKind?.name.orEmpty()}:${st.error.orEmpty()}",
+                    )
                 }
             }
             scope.launch {
                 sora.threadState.collect { st ->
-                    _superStateChangedBridge.tryEmit("${st.busy}:${st.messages.size}:${st.streamingText.length}")
+                    _superStateChangedBridge.tryEmit(
+                        "${st.busy}:${st.messages.size}:${st.streamingText.length}:${st.streamingReasoning.length}:${st.streamingSteps.size}:${st.activeToolText.orEmpty()}:${st.pendingQuestion?.requestId.orEmpty()}:${st.providerId}:${st.modelId}:${st.thinkingLevel.name}:${st.error.orEmpty()}:${st.archivedCount}",
+                    )
                 }
             }
             scope.launch {
@@ -1451,7 +1476,7 @@ class SoraController(
             while (isActive) {
                 val hours = memoryPreferencesStore.read().coldConsolidationHours.coerceIn(0, 168)
                 if (hours > 0) {
-                    memoryAgentService.launchConsolidationIfDue()
+                    memoryAgentService.runConsolidationFromWorker()
                 }
                 ptySessionManager.pruneIdleAndDead()
                 delay(5 * 60_000L)
@@ -1897,7 +1922,7 @@ class SoraController(
             val caps = rb.botCapabilities
             val canonicalRef = SuperRuntime.canonicalBotRef(rb.deviceId, rb.botId)
             val group = groupsByBotRef[canonicalRef]
-            val enabled = botDispatchTracker.isBotEnabled(canonicalRef, selfId)
+            val enabled = (rb.enabledInSuper ?: true) && botDispatchTracker.isBotEnabled(canonicalRef, selfId)
             val busy = botDispatchTracker.activeDispatchForBot(canonicalRef) != null
             io.github.sadami3066.sora.runtime.BotBlueprint(
                 ref = canonicalRef,
@@ -1919,6 +1944,7 @@ class SoraController(
                     memoryScope = caps?.memoryScope?.let { MemoryAccessScope.fromWire(it) }
                         ?: MemoryAccessScope.PERSONAL,
                     disabledBaseTools = caps?.disabledBaseTools.orEmpty(),
+                    systemShell = caps?.systemShell,
                 ),
                 enabledInSuper = enabled,
                 busy = busy,
@@ -2095,6 +2121,32 @@ class SoraController(
                         }
                     }
                     else -> Unit
+                }
+            }
+        }
+        scope.launch {
+            runtimeHost.sdkEvents.collect { event ->
+                if (event.event is SessionEvent.CompactionStarted) {
+                    try {
+                        val branch = runtimeHost.sessionBranch(event.sessionId)
+                        if (branch != null) {
+                            memoryAgentService.launchCompactionSession(event.sessionId, branch.first, branch.second)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        logWarn("SoraController", "compaction snapshot refresh failed: ${error.message}")
+                    }
+                }
+            }
+        }
+        scope.launch {
+            runtimeHost.sessionClosures.collect { closure ->
+                idleDebounceJobs.remove(closure.sessionId)?.cancel()
+                if (closure.reason == SessionCloseReason.Idle || closure.reason == SessionCloseReason.Closed) {
+                    memoryAgentService.launchSessionClose(closure.sessionId)
+                } else {
+                    memoryAgentService.discardCaptured(closure.sessionId)
                 }
             }
         }

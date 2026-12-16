@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { HostClient } from "../api/hostClient";
+import { useStreamStore } from "./streamStore";
 import type {
   HostInboxItemDto,
   HostProviderDto,
@@ -43,6 +44,7 @@ export interface SuperStoreState {
     abortIfBusy?: boolean,
   ) => Promise<HostSwitchSuperHostResponse>;
   retryHost: (client: HostClient) => Promise<void>;
+  forceTakeoverHost: (client: HostClient) => Promise<void>;
   dismissHostNotice: (client: HostClient) => Promise<void>;
   refreshTeam: (client: HostClient) => Promise<void>;
   setTeamBot: (client: HostClient, botRef: string, enabled: boolean) => Promise<void>;
@@ -111,6 +113,23 @@ export const useSuperStore = create<SuperStoreState>((set, get) => ({
     const task = (async () => {
       try {
         const next = await client.getSuperState();
+        const streamState = useStreamStore.getState();
+        const existingRun = streamState.activeBySession[SUPER_SESSION_ID];
+        if (next.busy && !existingRun && (next.streamingText || next.streamingReasoning || next.streamingSteps?.length)) {
+          const tools = (next.streamingSteps ?? [])
+            .filter((st) => st.kind === "tool" && st.tool)
+            .map((st) => st.tool!);
+          streamState.hydrateFromSnapshot(SUPER_SESSION_ID, {
+            runId: "remote-super",
+            startedAt: Date.now(),
+            text: next.streamingText ?? "",
+            reasoning: next.streamingReasoning ?? "",
+            activity: next.activeToolText ?? null,
+            tools,
+          });
+        } else if (!next.busy && existingRun?.runId === "remote-super") {
+          streamState.clearRun(SUPER_SESSION_ID, "remote-super");
+        }
         set({
           state: next,
           loading: false,
@@ -176,6 +195,17 @@ export const useSuperStore = create<SuperStoreState>((set, get) => ({
       get().refreshState(client),
       get().refreshTeam(client),
       get().refreshSuperModels(client),
+    ]);
+  },
+
+  forceTakeoverHost: async (client) => {
+    const hostInfo = await client.forceTakeoverSuperHost();
+    set({ hostInfo });
+    await Promise.all([
+      get().refreshState(client),
+      get().refreshTeam(client),
+      get().refreshSuperModels(client),
+      get().refreshSuperSettings(client).catch(() => void 0),
     ]);
   },
 

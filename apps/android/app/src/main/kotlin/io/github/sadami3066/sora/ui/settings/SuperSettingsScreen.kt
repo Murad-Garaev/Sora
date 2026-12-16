@@ -327,6 +327,7 @@ fun SuperSettingsScreen(
                         val subtitle = when {
                             candidate.isCurrentHost -> stringResource(R.string.super_host_current_tag)
                             !candidate.online -> stringResource(R.string.super_host_need_online)
+                            candidate.remoteAccessDisabled -> stringResource(R.string.super_host_remote_disabled)
                             !candidate.supportsSuperHost -> stringResource(R.string.super_host_need_update)
                             else -> stringResource(R.string.super_host_online)
                         }

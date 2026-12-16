@@ -1,13 +1,18 @@
 package io.github.sadami3066.sora.runtime
 
+import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
+import io.github.sadami3066.sora.sdk.ai.RunSignal
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -256,6 +261,109 @@ class JobRegistryTest {
             assertEquals(JobStatus.DONE, snapshots.first { it.id == doneStart.id }.status)
             assertEquals(JobStatus.KILLED, snapshots.first { it.id == runningStart.id }.status)
             assertTrue(dir.resolve("jobs.json").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun awaitReadAbortedBySignalThrowsRequestAborted() = runTest {
+        val runner = FakeRunner()
+        val registry = JobRegistry(backgroundScope, runner, notifier = { _, _, _ -> })
+        val id = registry.start("session-abort", "sleep 60", "waiter").id!!
+        runCurrent()
+
+        val signal = RunSignal()
+        val deferred = async {
+            runCatching {
+                registry.awaitRead(id, wait = true, timeoutMs = 10_000L, signal = signal)
+            }.exceptionOrNull()
+        }
+        runCurrent()
+        signal.abort("user stopped")
+        runCurrent()
+
+        val err = deferred.await()
+        assertTrue("Expected RequestAbortedException, got $err", err is RequestAbortedException)
+        registry.clearSession("session-abort")
+        runCurrent()
+    }
+
+    @Test
+    fun runForegroundOrPromotePromotesOnTimeoutAndCleansFastExit() = runTest {
+        val dir = java.nio.file.Files.createTempDirectory("job-promote-test").toFile()
+        try {
+            val runner = FakeRunner()
+            val notices = mutableListOf<String>()
+            val registry = JobRegistry(
+                backgroundScope,
+                runner,
+                notifier = { _, _, prompt -> notices += prompt },
+                directory = dir,
+            )
+
+            val slowDeferred = async {
+                registry.runForegroundOrPromote(
+                    sessionId = "session-promote",
+                    command = "long-cmd",
+                    label = "long",
+                    workdir = null,
+                    timeoutMs = 5_000L,
+                )
+            }
+            runCurrent()
+            val slowCall = runner.calls.single()
+            slowCall.output("step-1\n")
+            assertTrue("Hidden ephemeral job should not appear before timeout", registry.jobs.value.isEmpty())
+
+            advanceTimeBy(5_001L)
+            runCurrent()
+
+            val promoted = slowDeferred.await()
+            assertTrue(promoted.promoted)
+            assertTrue(promoted.timedOut)
+            assertNotNull(promoted.jobId)
+            assertNotNull(promoted.logPath)
+            assertTrue(promoted.output.contains("step-1"))
+            val logFile = java.io.File(promoted.logPath!!)
+            assertTrue(logFile.exists())
+            assertTrue(logFile.readText().contains("step-1"))
+            val promotedId = promoted.jobId!!
+            assertEquals(JobStatus.RUNNING, registry.read(promotedId).status)
+            assertEquals(listOf(promotedId), registry.jobs.value.map { it.id })
+
+            slowCall.output("step-2\n")
+            slowCall.exit.complete(0)
+            runCurrent()
+            assertEquals(JobStatus.DONE, registry.read(promotedId).status)
+            assertEquals(1, notices.size)
+            assertTrue(notices.single().contains(promotedId))
+
+            val fastDeferred = async {
+                registry.runForegroundOrPromote(
+                    sessionId = "session-fast",
+                    command = "echo ok",
+                    label = "fast",
+                    workdir = null,
+                    timeoutMs = 5_000L,
+                )
+            }
+            runCurrent()
+            val fastCall = runner.calls.last()
+            fastCall.output("fast-output\n")
+            fastCall.exit.complete(0)
+            runCurrent()
+
+            val fast = fastDeferred.await()
+            assertFalse(fast.promoted)
+            assertFalse(fast.timedOut)
+            assertEquals(0, fast.exitCode)
+            assertTrue(fast.output.contains("fast-output"))
+            assertTrue(registry.jobs.value.none { it.sessionId == "session-fast" })
+            assertEquals(1, notices.size)
+
+            registry.clearSession("session-promote")
+            runCurrent()
         } finally {
             dir.deleteRecursively()
         }

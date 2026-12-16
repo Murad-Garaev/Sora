@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -26,6 +28,8 @@ class LinuxEnvironment(
     )
 
     private val prootTempDir: File = File(appContext.cacheDir, "proot-tmp")
+    private val lastDnsRefreshMs = AtomicLong(0L)
+    private val lastResolvContent = AtomicReference<String?>(null)
 
     private val executor = PRootExecutor(
         prootBinary = prootBinary,
@@ -70,6 +74,7 @@ class LinuxEnvironment(
         require(installer.quickState() is LinuxInstallState.Installed) {
             "Linux environment is not installed"
         }
+        refreshDnsIfNeeded()
         return executor.execute(command, timeoutMillis)
     }
 
@@ -82,6 +87,7 @@ class LinuxEnvironment(
         require(installer.quickState() is LinuxInstallState.Installed) {
             "Linux environment is not installed"
         }
+        refreshDnsIfNeeded()
         return executor.executeStreaming(command, timeoutMillis, onOutputLine)
     }
 
@@ -102,10 +108,25 @@ class LinuxEnvironment(
     suspend fun refreshDns() {
         if (!rootfsDir.isDirectory) return
         val content = resolvConfContent()
-        runCatching {
-            File(rootfsDir, "etc").mkdirs()
-            File(rootfsDir, "etc/resolv.conf").writeText(content)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val etcDir = File(rootfsDir, "etc")
+                etcDir.mkdirs()
+                val resolvFile = File(etcDir, "resolv.conf")
+                if (lastResolvContent.get() != content || !resolvFile.isFile) {
+                    resolvFile.writeText(content)
+                    lastResolvContent.set(content)
+                }
+                lastDnsRefreshMs.set(System.currentTimeMillis())
+            }
         }
+    }
+
+    suspend fun refreshDnsIfNeeded(force: Boolean = false) {
+        if (!rootfsDir.isDirectory) return
+        val elapsed = System.currentTimeMillis() - lastDnsRefreshMs.get()
+        if (!force && lastResolvContent.get() != null && elapsed in 0 until DNS_REFRESH_TTL_MS) return
+        refreshDns()
     }
 
     fun exportResolvConf(): File? {
@@ -124,11 +145,9 @@ class LinuxEnvironment(
             val network = manager?.activeNetwork
             manager?.getLinkProperties(network)?.dnsServers
                 ?.mapNotNull { it.hostAddress }
-                ?.filter { it.isNotBlank() }
                 .orEmpty()
         }.getOrDefault(emptyList())
-        val resolved = servers.ifEmpty { listOf("8.8.8.8", "8.8.4.4") }
-        return resolved.joinToString(separator = "\n", postfix = "\n") { "nameserver $it" }
+        return Companion.resolvConfContent(servers)
     }
 
     private fun writeNotices() {
@@ -142,5 +161,35 @@ class LinuxEnvironment(
 
     private fun requireSupported() {
         check(isSupported) { "Linux environment requires arm64-v8a" }
+    }
+
+    companion object {
+        internal const val MAX_NAMESERVERS = 3
+        internal const val DNS_REFRESH_TTL_MS = 30_000L
+        private val FALLBACK_DNS_SERVERS = listOf("223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8")
+
+        /**
+         * Builds a musl-safe `resolv.conf` payload:
+         * strips IPv6 `%iface` zone IDs, drops loopback addresses, orders IPv4 before IPv6,
+         * appends resilient fallbacks, deduplicates, and caps at musl `MAXNS` (3).
+         */
+        internal fun resolvConfContent(dnsServers: List<String>): String {
+            val normalized = dnsServers
+                .map { it.trim().substringBefore('%').trim() }
+                .filter { addr -> addr.isNotBlank() && !isLoopbackDns(addr) }
+            val ipv4 = normalized.filter { '.' in it && ':' !in it }
+            val ipv6 = normalized.filter { ':' in it }
+            val ordered = (ipv4 + ipv6 + FALLBACK_DNS_SERVERS)
+                .distinct()
+                .take(MAX_NAMESERVERS)
+            return ordered.joinToString(separator = "\n", postfix = "\n") { "nameserver $it" }
+        }
+
+        private fun isLoopbackDns(address: String): Boolean {
+            val lower = address.lowercase()
+            return lower.startsWith("127.") ||
+                lower == "::1" ||
+                lower == "0:0:0:0:0:0:0:1"
+        }
     }
 }

@@ -945,6 +945,8 @@ export interface HostSuperHostStatusDto {
   hostOnline: boolean;
   lastSyncedAt?: number | null;
   notice?: string | null;
+  noticeKind?: "model_fallback" | "mesh_upgrade" | "syncing_snapshot" | "sync_failed" | string | null;
+  noticeArg?: string | null;
   error?: string | null;
 }
 
@@ -957,6 +959,7 @@ export interface HostSuperHostCandidateDto {
   isSelf: boolean;
   isCurrentHost: boolean;
   lastSeen: number;
+  remoteAccessDisabled?: boolean;
 }
 
 export interface HostSuperHostResponseDto {
@@ -975,6 +978,16 @@ export interface HostSwitchSuperHostResponse {
   code?: string | null;
 }
 
+export interface HostDispatchedCardDto {
+  cardId: string;
+  botRef: string;
+  toolName: string;
+  title?: string | null;
+  payload?: unknown;
+  outputText?: string;
+  createdAt?: number;
+}
+
 export interface HostSuperStateResponse {
   busy: boolean;
   ready: boolean;
@@ -986,6 +999,10 @@ export interface HostSuperStateResponse {
   usage?: HostUsageDto | null;
   archivedCount: number;
   activeToolText?: string | null;
+  streamingText?: string;
+  streamingReasoning?: string;
+  streamingSteps?: HostMessageStepDto[];
+  presentedCards?: Record<string, unknown>;
   error?: string | null;
   pendingQuestion?: HostPendingQuestionDto | null;
   messages: HostMessageDto[];

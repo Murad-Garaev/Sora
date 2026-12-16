@@ -202,6 +202,28 @@ class RelayLive(
         }
     }
 
+    internal suspend fun simulateRelayFrameForTesting(frame: RelayServerFrame) {
+        if (frame is RelayServerFrame.HelloOk) {
+            started = true
+            pendingOnline = true
+        }
+        onFrame(frame)
+    }
+
+    internal suspend fun simulateRelayFrameForTesting(
+        account: RelayAccount,
+        frame: RelayServerFrame,
+        allowRemote: Boolean = true,
+    ) {
+        this.account = account
+        _allowRemote.value = allowRemote
+        if (frame is RelayServerFrame.HelloOk) {
+            started = true
+            pendingOnline = true
+        }
+        onFrame(frame)
+    }
+
     val remoteBots: StateFlow<List<RemoteBot>> = combine(_devices, _state) { devices, state ->
         val linked = state == RelayLiveState.Online
         devices.flatMap { device ->
@@ -221,6 +243,7 @@ class RelayLive(
                     lastMessagePreview = bot.lastMessagePreview,
                     lastMessageAt = bot.lastMessageAt,
                     customCwd = bot.customCwd,
+                    enabledInSuper = bot.enabledInSuper,
                 )
             }
         }
@@ -891,6 +914,7 @@ class RelayLive(
             memoryScope = policy.effectiveMemoryScope().wire,
             memoryDispatch = policy.effectiveMemoryDispatch(isHome = workspace.isHome),
             disabledBaseTools = policy.disabledBaseTools.sorted(),
+            systemShell = inventory.systemShell,
         )
     }
 

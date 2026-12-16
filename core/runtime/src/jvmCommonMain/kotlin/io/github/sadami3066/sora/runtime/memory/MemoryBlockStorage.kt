@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.runtime.memory
 
 import androidx.sqlite.SQLiteConnection
+import io.github.sadami3066.sora.runtime.MemoryAccessScope
 import io.github.sadami3066.sora.runtime.MemoryBlock
 import io.github.sadami3066.sora.runtime.MemoryBlockDraft
 import io.github.sadami3066.sora.runtime.MemoryBlockInjectionMode
@@ -14,6 +15,7 @@ import io.github.sadami3066.sora.runtime.MemorySensitivity
 import java.util.UUID
 
 internal object MemoryBlockStorage {
+    private const val PROPOSAL_DISMISS_COOLDOWN_MS = 30L * MemoryLimits.MS_PER_DAY
     fun listBlocks(conn: SQLiteConnection, includeArchived: Boolean = false): List<MemoryBlock> {
         val statusClause = if (includeArchived) "" else "AND status = 'ACTIVE'"
         val out = ArrayList<MemoryBlock>()
@@ -112,7 +114,7 @@ internal object MemoryBlockStorage {
             actionType = "CREATE_BLOCK",
             targetTable = "memory_blocks",
             targetId = id,
-            summaryUserText = "新建了个人档案「$cleanTitle」",
+            summaryUserText = "Created profile block '$cleanTitle'",
             reason = cleanPurpose,
             beforeSnapshotJson = null,
             afterSnapshotJson = afterJson,
@@ -144,23 +146,41 @@ internal object MemoryBlockStorage {
         val existing = getBlockById(conn, id) ?: return null to GuardDecision.Blocked("Block not found")
         val guard = EpistemicGuard.canMutateBlock(existing, actor)
         if (guard is GuardDecision.Blocked) return existing to guard
+        if (existing.owner == MemoryBlockOwner.BUILTIN && status == MemoryBlockStatus.ARCHIVED) {
+            return existing to GuardDecision.Blocked("Built-in profile block '${existing.slug}' cannot be archived")
+        }
 
+        val isBuiltin = existing.owner == MemoryBlockOwner.BUILTIN
         val beforeJson = MemoryAuditSupport.blockSnapshotJson(conn, id)
-        val nextTitle = title?.let { MemoryLimits.clampText(it, MemoryLimits.MAX_TITLE_CHARS) }
-            ?.takeIf { it.isNotEmpty() } ?: existing.title
-        val nextPurpose = purpose?.let { MemoryLimits.clampText(it, MemoryLimits.MAX_PURPOSE_CHARS) }
-            ?.takeIf { it.isNotEmpty() } ?: existing.purpose
-        val nextHint = if (schemaHint != null) {
+        val nextTitle = if (isBuiltin) {
+            existing.title
+        } else {
+            title?.let { MemoryLimits.clampText(it, MemoryLimits.MAX_TITLE_CHARS) }
+                ?.takeIf { it.isNotEmpty() } ?: existing.title
+        }
+        val nextPurpose = if (isBuiltin) {
+            existing.purpose
+        } else {
+            purpose?.let { MemoryLimits.clampText(it, MemoryLimits.MAX_PURPOSE_CHARS) }
+                ?.takeIf { it.isNotEmpty() } ?: existing.purpose
+        }
+        val nextHint = if (isBuiltin) {
+            existing.schemaHint
+        } else if (schemaHint != null) {
             MemoryLimits.clampOptionalText(schemaHint, MemoryLimits.MAX_SCHEMA_HINT_CHARS)
         } else {
             existing.schemaHint
         }
         val nextContent = content?.let { MemoryLimits.clampText(it, existing.maxChars) } ?: existing.content
-        val nextDomain = domain?.let { MemoryDomains.normalize(it, existing.domain) } ?: existing.domain
-        val nextSensitivity = sensitivity ?: existing.sensitivity
-        val nextInjection = injectionMode ?: existing.injectionMode
+        val nextDomain = if (isBuiltin) {
+            existing.domain
+        } else {
+            domain?.let { MemoryDomains.normalize(it, existing.domain) } ?: existing.domain
+        }
+        val nextSensitivity = if (isBuiltin) existing.sensitivity else sensitivity ?: existing.sensitivity
+        val nextInjection = if (isBuiltin) existing.injectionMode else injectionMode ?: existing.injectionMode
         val nextPinned = pinned ?: existing.pinned
-        val nextStatus = status ?: existing.status
+        val nextStatus = if (isBuiltin) existing.status else status ?: existing.status
 
         conn.prepare(
             """
@@ -194,7 +214,7 @@ internal object MemoryBlockStorage {
             actionType = "UPDATE_BLOCK",
             targetTable = "memory_blocks",
             targetId = id,
-            summaryUserText = userSummary ?: "更新了档案「$nextTitle」",
+            summaryUserText = userSummary ?: "Updated profile block '$nextTitle'",
             reason = null,
             beforeSnapshotJson = beforeJson,
             afterSnapshotJson = afterJson,
@@ -238,16 +258,21 @@ internal object MemoryBlockStorage {
             else -> return GuardDecision.Blocked("Empty patch for block '${op.slug}'")
         }
 
-        val clamped = MemoryLimits.clampText(next, block.maxChars)
-        if (clamped == current) return GuardDecision.Allowed
+        val trimmedNext = next.trim()
+        if (trimmedNext.length > block.maxChars) {
+            return GuardDecision.Blocked(
+                "Block '${block.slug}' content would be ${trimmedNext.length} chars, exceeding max_chars=${block.maxChars}. Condense existing content with mode=replace.",
+            )
+        }
+        if (trimmedNext == current.trim()) return GuardDecision.Allowed
 
         val (_, outcome) = updateBlock(
             conn = conn,
             id = block.id,
-            content = clamped,
+            content = trimmedNext,
             actor = actor,
             runId = runId,
-            userSummary = op.userSummary.ifBlank { "更新了档案「${block.title}」" },
+            userSummary = op.userSummary.ifBlank { "Updated profile block '${block.title}'" },
             nowMs = nowMs,
             deviceId = deviceId,
         )
@@ -313,7 +338,7 @@ internal object MemoryBlockStorage {
             actionType = "DELETE_BLOCK",
             targetTable = "memory_blocks",
             targetId = id,
-            summaryUserText = "删除了自定义档案「${existing.title}」",
+            summaryUserText = "Deleted custom profile block '${existing.title}'",
             reason = null,
             beforeSnapshotJson = beforeJson,
             afterSnapshotJson = afterJson,
@@ -373,13 +398,19 @@ internal object MemoryBlockStorage {
         if (countActiveBlocks(conn) >= MemoryLimits.SOFT_MAX_ACTIVE_BLOCKS) return null
         val cleanSlug = MemoryLimits.normalizeSlug(slug.ifBlank { title })
         if (getBlockBySlug(conn, cleanSlug) != null) return null
-        val existingPending = conn.prepare(
-            "SELECT 1 FROM memory_block_proposals WHERE slug = ? AND status = 'PENDING' AND deleted_at IS NULL LIMIT 1",
+        val blockedByProposal = conn.prepare(
+            """
+            SELECT 1 FROM memory_block_proposals
+            WHERE slug = ? AND deleted_at IS NULL
+              AND (status = 'PENDING' OR (status = 'DISMISSED' AND COALESCE(resolved_at, created_at) >= ?))
+            LIMIT 1
+            """.trimIndent(),
         ).use { stmt ->
             stmt.bindText(1, cleanSlug)
+            stmt.bindLong(2, nowMs - PROPOSAL_DISMISS_COOLDOWN_MS)
             stmt.step()
         }
-        if (existingPending) return null
+        if (blockedByProposal) return null
 
         val id = UUID.randomUUID().toString()
         val cleanTitle = MemoryLimits.clampText(title, MemoryLimits.MAX_TITLE_CHARS).ifEmpty { cleanSlug }
@@ -475,6 +506,55 @@ internal object MemoryBlockStorage {
         }
         MemorySyncStorage.markDirty(conn, MemorySyncKind.PROPOSAL, proposalId, nowMs)
         return true
+    }
+
+    fun listDismissedProposalSlugs(conn: SQLiteConnection, sinceMs: Long): List<String> {
+        val out = ArrayList<String>()
+        conn.prepare(
+            """
+            SELECT DISTINCT slug FROM memory_block_proposals
+            WHERE status = 'DISMISSED' AND deleted_at IS NULL AND COALESCE(resolved_at, created_at) >= ?
+            ORDER BY updated_at DESC
+            LIMIT 32
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.bindLong(1, sinceMs)
+            while (stmt.step()) out += stmt.getText(0)
+        }
+        return out
+    }
+
+    fun searchBlocks(
+        conn: SQLiteConnection,
+        query: String,
+        scope: MemoryAccessScope,
+        includeArchived: Boolean = false,
+        limit: Int = 8,
+    ): List<MemoryBlock> {
+        if (scope == MemoryAccessScope.OFF) return emptyList()
+        val cleanQuery = query.trim().lowercase()
+        if (cleanQuery.isEmpty()) return emptyList()
+        val tokens = MemoryTokenizer.queryTokens(cleanQuery)
+        val candidates = listBlocks(conn, includeArchived = includeArchived)
+            .filter { block -> block.content.isNotBlank() && scope.allows(block.domain, block.sensitivity) }
+        return candidates.mapNotNull { block ->
+            val haystack = buildString {
+                append(block.slug.lowercase()).append(' ')
+                append(block.title.lowercase()).append(' ')
+                append(block.purpose.lowercase()).append(' ')
+                append(block.content.lowercase())
+            }
+            var score = if (haystack.contains(cleanQuery)) 2.0 else 0.0
+            if (tokens.isNotEmpty()) {
+                val hits = tokens.count { haystack.contains(it) }
+                if (hits > 0) score += hits.toDouble() / tokens.size.toDouble()
+            }
+            if (score <= 0.0) null else block to score
+        }.sortedWith(
+            compareByDescending<Pair<MemoryBlock, Double>> { it.second }
+                .thenByDescending { it.first.pinned }
+                .thenByDescending { it.first.updatedAt },
+        ).take(limit.coerceIn(1, 25)).map { it.first }
     }
 
     private fun readBlockRow(stmt: androidx.sqlite.SQLiteStatement): MemoryBlock = MemoryBlock(

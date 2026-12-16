@@ -30,6 +30,11 @@ internal object LocalGraphRetriever {
     private const val EXACT_SUBSTRING_BONUS = 0.45
     private const val VECTOR_WEIGHT = 0.50
     private const val NEAR_DUPLICATE_JACCARD = 0.78
+    private const val TOKEN_COVERAGE_WEIGHT = 0.45
+    private const val MAX_EXPANSION_DEGREE = 12
+    private const val MAX_ACTIVATED_ENTITIES = 16
+    private const val MAX_EXTRA_TERMS = 12
+    private val SELF_HUB_NAMES = setOf("我", "user", "me", "self", "myself", "本人", "用户")
 
     private data class CandidateAccumulator(
         val event: MemoryEvent,
@@ -49,7 +54,7 @@ internal object LocalGraphRetriever {
     ): List<MemorySearchHit> {
         if (filter.scope == MemoryAccessScope.OFF) return emptyList()
         val cleanQueries = queries.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val limit = filter.limit.coerceIn(1, 25)
+        val limit = filter.limit.coerceIn(1, 100)
         if (cleanQueries.isEmpty()) {
             return database.read { conn ->
                 MemoryStorage.listEvents(conn, filter.copy(limit = limit))
@@ -70,9 +75,11 @@ internal object LocalGraphRetriever {
             }.getOrDefault(emptyMap())
         }
 
+        val queryTokens = cleanQueries.flatMap { MemoryTokenizer.queryTokens(it) }.distinct()
         val scored = candidates.values.map { acc ->
             val vectorBoost = (vectorScores[acc.event.id] ?: 0.0).coerceAtLeast(0.0) * VECTOR_WEIGHT
-            val baseSignal = maxOf(0.1, acc.lexicalScore + acc.graphBonus + vectorBoost)
+            val coverageBonus = tokenCoverageBonus(acc.event, queryTokens)
+            val baseSignal = maxOf(0.1, acc.lexicalScore + acc.graphBonus + vectorBoost + coverageBonus)
             val finalScore = baseSignal *
                 recencyFactor(acc.event, nowMs) *
                 acc.event.epistemicTier.retrievalWeight *
@@ -115,9 +122,13 @@ internal object LocalGraphRetriever {
         }
         val extraTerms = ArrayList<String>()
         activatedEntities.keys.forEach { entityId ->
-            entityLookup[entityId]?.let { entity ->
-                extraTerms += entity.canonicalName
-                extraTerms.addAll(entity.aliases.take(4))
+            if (extraTerms.size >= MAX_EXTRA_TERMS) return@forEach
+            val entity = entityLookup[entityId] ?: return@forEach
+            if (isUserHub(entity)) return@forEach
+            extraTerms += entity.canonicalName
+            for (alias in entity.aliases.take(4)) {
+                if (extraTerms.size >= MAX_EXTRA_TERMS) break
+                extraTerms += alias
             }
         }
 
@@ -193,7 +204,11 @@ internal object LocalGraphRetriever {
             terms.any { term ->
                 val isCjk = term.any { MemoryTokenizer.isNoSpaceScript(it) }
                 if (isCjk) {
-                    term.length >= 2 && (loweredQueries.any { it.contains(term) || term.contains(it) } || term in queryTokenSet)
+                    term.length >= 2 && (
+                        loweredQueries.any { it == term || it.contains(term) } ||
+                            term in queryTokenSet ||
+                            loweredQueries.any { it.length >= 3 && term.contains(it) }
+                        )
                 } else {
                     term.length >= 2 && (
                         term in queryTokenSet ||
@@ -204,6 +219,12 @@ internal object LocalGraphRetriever {
         }
     }
 
+    private fun isUserHub(entity: MemoryEntity?): Boolean {
+        if (entity == null) return false
+        if (entity.canonicalName.trim().lowercase(Locale.ROOT) in SELF_HUB_NAMES) return true
+        return entity.aliases.any { it.trim().lowercase(Locale.ROOT) in SELF_HUB_NAMES }
+    }
+
     private fun spreadGraphActivation(
         conn: SQLiteConnection,
         seeds: List<MemoryEntity>,
@@ -212,8 +233,11 @@ internal object LocalGraphRetriever {
         val activated = LinkedHashMap<String, EntityActivation>()
         if (seeds.isEmpty()) return activated
 
-        seeds.forEach { activated[it.id] = EntityActivation(hop = 0, bonus = DIRECT_ENTITY_BONUS) }
+        seeds.take(MAX_ACTIVATED_ENTITIES).forEach {
+            activated[it.id] = EntityActivation(hop = 0, bonus = DIRECT_ENTITY_BONUS)
+        }
 
+        val entityLookup = MemoryGraphStorage.listEntities(conn, scope = scope).associateBy { it.id }
         val activeRelations = MemoryGraphStorage.listActiveRelations(conn, scope = scope)
         val neighborsByEntity = HashMap<String, MutableList<String>>()
         activeRelations.forEach { rel: MemoryEntityRelation ->
@@ -223,9 +247,14 @@ internal object LocalGraphRetriever {
 
         val frontier1 = ArrayList<String>()
         seeds.forEach { seed ->
-            neighborsByEntity[seed.id].orEmpty().forEach { neighborId ->
+            if (isUserHub(seed)) return@forEach
+            val neighbors = neighborsByEntity[seed.id].orEmpty()
+            if (neighbors.size > MAX_EXPANSION_DEGREE) return@forEach
+            neighbors.forEach { neighborId ->
+                if (activated.size >= MAX_ACTIVATED_ENTITIES) return@forEach
+                val neighborEntity = entityLookup[neighborId]
                 val existing = activated[neighborId]
-                if (existing == null || ONE_HOP_ENTITY_BONUS > existing.bonus) {
+                if (!isUserHub(neighborEntity) && (existing == null || ONE_HOP_ENTITY_BONUS > existing.bonus)) {
                     activated[neighborId] = EntityActivation(hop = 1, bonus = ONE_HOP_ENTITY_BONUS)
                     frontier1 += neighborId
                 }
@@ -233,8 +262,13 @@ internal object LocalGraphRetriever {
         }
 
         frontier1.distinct().forEach { hop1Id ->
-            neighborsByEntity[hop1Id].orEmpty().forEach { hop2Id ->
-                if (hop2Id !in activated) {
+            if (activated.size >= MAX_ACTIVATED_ENTITIES) return@forEach
+            if (isUserHub(entityLookup[hop1Id])) return@forEach
+            val neighbors = neighborsByEntity[hop1Id].orEmpty()
+            if (neighbors.size > MAX_EXPANSION_DEGREE) return@forEach
+            neighbors.forEach { hop2Id ->
+                if (activated.size >= MAX_ACTIVATED_ENTITIES) return@forEach
+                if (!isUserHub(entityLookup[hop2Id]) && hop2Id !in activated) {
                     activated[hop2Id] = EntityActivation(hop = 2, bonus = TWO_HOP_ENTITY_BONUS)
                 }
             }
@@ -262,6 +296,20 @@ internal object LocalGraphRetriever {
         filter.untilEventTimeMs?.let { if (event.eventTime > it) return false }
         filter.sessionId?.takeIf { it.isNotBlank() }?.let { if (event.sourceSessionId != it) return false }
         return true
+    }
+
+    private fun tokenCoverageBonus(event: MemoryEvent, queryTokens: List<String>): Double {
+        if (queryTokens.isEmpty()) return 0.0
+        val haystack = buildString {
+            append(event.content.lowercase(Locale.ROOT))
+            event.summary?.trim()?.takeIf { it.isNotEmpty() }?.let { append(' ').append(it.lowercase(Locale.ROOT)) }
+            if (event.semanticKeywords.isNotEmpty()) append(' ').append(event.semanticKeywords.joinToString(" ").lowercase(Locale.ROOT))
+            if (event.tags.isNotEmpty()) append(' ').append(event.tags.joinToString(" ").lowercase(Locale.ROOT))
+            if (event.entityNames.isNotEmpty()) append(' ').append(event.entityNames.joinToString(" ").lowercase(Locale.ROOT))
+        }
+        val matched = queryTokens.count { haystack.contains(it) }
+        if (matched <= 0) return 0.0
+        return TOKEN_COVERAGE_WEIGHT * (matched.toDouble() / queryTokens.size.toDouble())
     }
 
     private fun containsExactOrSemanticMatch(event: MemoryEvent, queries: List<String>): Boolean {

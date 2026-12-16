@@ -174,7 +174,7 @@ flowchart TD
 
 ## 协议包
 
-`@sora/protocol` `0.1.3` 是线协议的规范定义：客户端/服务端帧类型与校验器（`frames.ts`）、Memory v3 同步 Schema（`memory.ts`）、HTTP DTO（`http.ts`），以及 `vectors/` 下的共享 JSON 向量。中继与两端 Kotlin 客户端按同一份结构校验，向量文件同时供 TypeScript 与 Kotlin 测试使用。细节见[线协议](/zh/architecture/protocol)。
+`@sora/protocol` `0.1.4` 是线协议的规范定义：客户端/服务端帧类型与校验器（`frames.ts`）、Memory v3 同步 Schema（`memory.ts`）、HTTP DTO（`http.ts`），以及 `vectors/` 下的共享 JSON 向量。中继与两端 Kotlin 客户端按同一份结构校验，向量文件同时供 TypeScript 与 Kotlin 测试使用。细节见[线协议](/zh/architecture/protocol)。
 
 ## 插件平台
 

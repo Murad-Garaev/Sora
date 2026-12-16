@@ -27,6 +27,7 @@ import io.github.sadami3066.sora.runtime.ToolTrace
 import io.github.sadami3066.sora.runtime.TurnNotice
 import java.util.Base64
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class ServeLockInfo(
@@ -39,6 +40,7 @@ data class ServeLockInfo(
 @Serializable
 data class ApiErrorResponse(
     val error: String,
+    val code: String? = null,
 )
 
 @Serializable
@@ -756,6 +758,8 @@ data class SuperHostStatusDto(
     val hostOnline: Boolean = true,
     val lastSyncedAt: Long? = null,
     val notice: String? = null,
+    val noticeKind: String? = null,
+    val noticeArg: String? = null,
     val error: String? = null,
 )
 
@@ -769,6 +773,7 @@ data class SuperHostCandidateDto(
     val isSelf: Boolean,
     val isCurrentHost: Boolean,
     val lastSeen: Long = 0L,
+    val remoteAccessDisabled: Boolean = false,
 )
 
 @Serializable
@@ -796,6 +801,17 @@ data class SwitchSuperHostResponse(
 )
 
 @Serializable
+data class DispatchedCardDto(
+    val cardId: String,
+    val botRef: String,
+    val toolName: String,
+    val title: String? = null,
+    val payload: JsonElement? = null,
+    val outputText: String = "",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
 data class SuperStateResponse(
     val busy: Boolean,
     val ready: Boolean,
@@ -807,6 +823,10 @@ data class SuperStateResponse(
     val usage: SessionUsageDto? = null,
     val archivedCount: Int = 0,
     val activeToolText: String? = null,
+    val streamingText: String = "",
+    val streamingReasoning: String = "",
+    val streamingSteps: List<MessageStepDto> = emptyList(),
+    val presentedCards: Map<String, JsonElement> = emptyMap(),
     val error: String? = null,
     val pendingQuestion: PendingQuestionDto? = null,
     val messages: List<MessageDto> = emptyList(),
@@ -1189,6 +1209,25 @@ internal fun InterruptedRun.toDto(): InterruptedRunDto = InterruptedRunDto(
     promptPreview = promptPreview,
 )
 
+internal fun AssistantStep.toDto(): MessageStepDto = when (this) {
+    is AssistantStep.Reasoning -> MessageStepDto(kind = "reasoning", id = id, text = text)
+    is AssistantStep.Tool -> MessageStepDto(kind = "tool", id = id, tool = trace.toDto())
+    is AssistantStep.Text -> MessageStepDto(kind = "text", id = id, text = text)
+    is AssistantStep.Notice -> MessageStepDto(
+        kind = "notice",
+        id = id,
+        text = formatTurnNotice(notice),
+        capabilitiesDelta = (notice as? TurnNotice.CapabilitiesChanged)?.delta?.toDto(),
+    )
+    is AssistantStep.CustomCard -> MessageStepDto(
+        kind = "custom_card",
+        id = id,
+        text = text,
+        customType = customType,
+        payload = payload,
+    )
+}
+
 internal fun AssistantMessage.toDto(): MessageDto = MessageDto(
     id = id,
     role = role.name.lowercase(),
@@ -1215,26 +1254,7 @@ internal fun AssistantMessage.toDto(): MessageDto = MessageDto(
     customType = customType?.takeIf { it.isNotBlank() },
     customPayload = customPayload?.takeIf { it.isNotBlank() },
     injectedSource = injectedSource?.name?.lowercase(),
-    steps = steps.map { step ->
-        when (step) {
-            is AssistantStep.Reasoning -> MessageStepDto(kind = "reasoning", id = step.id, text = step.text)
-            is AssistantStep.Tool -> MessageStepDto(kind = "tool", id = step.id, tool = step.trace.toDto())
-            is AssistantStep.Text -> MessageStepDto(kind = "text", id = step.id, text = step.text)
-            is AssistantStep.Notice -> MessageStepDto(
-                kind = "notice",
-                id = step.id,
-                text = formatTurnNotice(step.notice),
-                capabilitiesDelta = (step.notice as? TurnNotice.CapabilitiesChanged)?.delta?.toDto(),
-            )
-            is AssistantStep.CustomCard -> MessageStepDto(
-                kind = "custom_card",
-                id = step.id,
-                text = step.text,
-                customType = step.customType,
-                payload = step.payload,
-            )
-        }
-    },
+    steps = steps.map { it.toDto() },
 )
 
 internal fun BotDispatchRecord.toDto(
@@ -1361,6 +1381,8 @@ internal fun io.github.sadami3066.sora.runtime.SuperHostStatus.toDto(): SuperHos
     hostOnline = hostOnline,
     lastSyncedAt = lastSyncedAt,
     notice = notice,
+    noticeKind = noticeKind?.name?.lowercase(),
+    noticeArg = noticeArg,
     error = error,
 )
 
@@ -1373,6 +1395,7 @@ internal fun io.github.sadami3066.sora.runtime.SuperHostCandidate.toDto(): Super
     isSelf = isSelf,
     isCurrentHost = isCurrentHost,
     lastSeen = lastSeen,
+    remoteAccessDisabled = remoteAccessDisabled,
 )
 
 private val ALLOWED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")

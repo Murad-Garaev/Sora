@@ -143,42 +143,74 @@ export function evaluateGitHubRelease(
   };
 }
 
+export function buildGitHubApiCandidateUrls(url: string = LATEST_RELEASE_API): string[] {
+  if (url.startsWith("https://api.github.com/")) {
+    return [url, `https://gh-proxy.com/${url}`, `https://ghfast.top/${url}`];
+  }
+  return [url];
+}
+
 export async function checkGitHubUpdate(
   currentVersion: string,
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<DesktopUpdateCheckResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
-  try {
-    const resp = await fetch(LATEST_RELEASE_API, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": `Sora-Desktop/${currentVersion}`,
-      },
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      return {
+  const candidates = buildGitHubApiCandidateUrls(LATEST_RELEASE_API);
+  let lastError: DesktopUpdateCheckResult | null = null;
+
+  for (const candidateUrl of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const resp = await fetchImpl(candidateUrl, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": `Sora-Desktop/${currentVersion}`,
+        },
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        lastError = {
+          status: "error",
+          currentVersion,
+          checkedAt: Date.now(),
+          releaseUrl: LATEST_RELEASE_PAGE,
+          error: `HTTP ${resp.status}`,
+        };
+        if (candidateUrl === LATEST_RELEASE_API && resp.status === 404) {
+          return lastError;
+        }
+        continue;
+      }
+      const json = (await resp.json()) as unknown;
+      const evaluated = evaluateGitHubRelease(json, currentVersion, platform, arch);
+      if (evaluated.status === "error") {
+        lastError = evaluated;
+        continue;
+      }
+      return evaluated;
+    } catch (err) {
+      lastError = {
         status: "error",
         currentVersion,
         checkedAt: Date.now(),
         releaseUrl: LATEST_RELEASE_PAGE,
-        error: `HTTP ${resp.status}`,
+        error: err instanceof Error ? err.message : "Failed to check updates",
       };
+    } finally {
+      clearTimeout(timer);
     }
-    const json = (await resp.json()) as unknown;
-    return evaluateGitHubRelease(json, currentVersion, platform, arch);
-  } catch (err) {
-    return {
+  }
+
+  return (
+    lastError ?? {
       status: "error",
       currentVersion,
       checkedAt: Date.now(),
       releaseUrl: LATEST_RELEASE_PAGE,
-      error: err instanceof Error ? err.message : "Failed to check updates",
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+      error: "Failed to check updates",
+    }
+  );
 }

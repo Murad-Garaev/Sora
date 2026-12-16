@@ -339,10 +339,32 @@ export function createRealtimeHub(
     connection.lastHelloDigest = digest
     if (shouldBroadcast) connection.lastHelloBroadcastAt = seenAt
     let assignedHost: { superHost: SuperHostInfo; assigned: boolean } | null = null
-    if (frame.capabilities.includes('super-host') && store.superHost() === null) {
+    let hostUpdateBroadcast: { superHost: SuperHostInfo | null; reason: SuperHostChangeReason } | null = null
+    const existingHost = store.superHost()
+    if (!frame.capabilities.includes('super-host') && existingHost?.deviceId === connection.deviceId) {
+      const fallbackPeer = [...connections.values()].find(
+        (other) =>
+          other.state === 'active' &&
+          other.deviceId !== connection.deviceId &&
+          other.capabilities.includes('super-host'),
+      )
+      const res = store.failoverOrClearSuperHost(connection.deviceId, fallbackPeer?.deviceId ?? null, seenAt)
+      if (res.changed) {
+        hostUpdateBroadcast = {
+          superHost: res.superHost,
+          reason: res.superHost ? 'failover' : 'cleared',
+        }
+      }
+    } else if (frame.capabilities.includes('super-host') && existingHost === null) {
       assignedHost = store.ensureSuperHostIfUnset(connection.deviceId, seenAt)
+      if (assignedHost?.assigned) {
+        hostUpdateBroadcast = {
+          superHost: assignedHost.superHost,
+          reason: 'init',
+        }
+      }
     }
-    const currentSuperHost = assignedHost?.superHost ?? store.superHost()
+    const currentSuperHost = hostUpdateBroadcast ? hostUpdateBroadcast.superHost : (assignedHost?.superHost ?? existingHost)
     const body: HelloOkFrame = {
       type: 'hello_ok',
       accountId: store.account()?.id ?? '',
@@ -354,10 +376,14 @@ export function createRealtimeHub(
       groups: store.listGroups(),
     }
     send(connection, body)
-    if (assignedHost?.assigned) {
+    if (hostUpdateBroadcast) {
       for (const other of connections.values()) {
         if (other.deviceId !== connection.deviceId) {
-          send(other, { type: 'super_host_changed', superHost: assignedHost.superHost, reason: 'init' })
+          send(other, {
+            type: 'super_host_changed',
+            superHost: hostUpdateBroadcast.superHost,
+            reason: hostUpdateBroadcast.reason,
+          })
         }
       }
     }

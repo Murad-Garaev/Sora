@@ -67,6 +67,7 @@ data class RelayBotCapabilities(
     val memoryScope: String? = null,
     val memoryDispatch: Boolean? = null,
     val disabledBaseTools: List<String> = emptyList(),
+    val systemShell: String? = null,
 )
 
 data class RelayBot(
@@ -855,6 +856,7 @@ object RelayFrames {
             memoryScope = json.string("memoryScope")?.take(32),
             memoryDispatch = json["memoryDispatch"]?.jsonPrimitive?.booleanOrNull,
             disabledBaseTools = boundedStrings("disabledBaseTools"),
+            systemShell = json.string("systemShell")?.take(16),
         )
     }
 
@@ -899,6 +901,7 @@ object RelayFrames {
                             put("browserTools", cap.browserTools)
                             cap.memoryScope?.takeIf { it.isNotBlank() }?.let { put("memoryScope", it) }
                             cap.memoryDispatch?.let { put("memoryDispatch", it) }
+                            cap.systemShell?.takeIf { it.isNotBlank() }?.let { put("systemShell", it) }
                             if (cap.disabledBaseTools.isNotEmpty()) {
                                 put(
                                     "disabledBaseTools",

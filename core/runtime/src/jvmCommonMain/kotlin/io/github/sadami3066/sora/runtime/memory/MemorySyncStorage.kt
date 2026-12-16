@@ -22,6 +22,7 @@ internal object MemorySyncStorage {
     private const val PREFIX_CURSOR = "v3_cursor:"
     private const val PREFIX_BASELINE = "v3_baseline:"
     private const val PREFIX_LAST_CONSOLIDATION = "v3_last_consolidation_at:"
+    private val RETIRED_BUILTIN_IDS = setOf("builtin_relationships", "builtin_active_threads")
 
     fun markDirty(conn: SQLiteConnection, kind: MemorySyncKind, targetId: String, nowMs: Long) {
         if (targetId.isBlank()) return
@@ -432,6 +433,20 @@ internal object MemorySyncStorage {
         nowMs: Long,
     ): Boolean {
         val incomingDevice = incoming.updatedByDeviceId?.takeIf { it.isNotBlank() } ?: sourceDeviceId
+        if (incoming.id in RETIRED_BUILTIN_IDS && incoming.owner == MemoryBlockOwner.BUILTIN) {
+            if (incoming.content.isBlank() && !incoming.pinned && incoming.deletedAt == null) {
+                return false
+            }
+        }
+        val effectiveOwner = if (
+            incoming.id in RETIRED_BUILTIN_IDS &&
+            incoming.owner == MemoryBlockOwner.BUILTIN &&
+            (incoming.content.isNotBlank() || incoming.pinned)
+        ) {
+            MemoryBlockOwner.USER
+        } else {
+            incoming.owner
+        }
         val existing = conn.prepare(
             """
             SELECT updated_at, updated_by_device_id, revision, owner, content, deleted_at, slug
@@ -563,7 +578,7 @@ internal object MemorySyncStorage {
             stmt.bindText(8, incoming.sensitivity.wire)
             stmt.bindText(9, incoming.injectionMode.wire)
             stmt.bindLong(10, incoming.maxChars.toLong())
-            stmt.bindText(11, incoming.owner.wire)
+            stmt.bindText(11, effectiveOwner.wire)
             stmt.bindLong(12, if (incoming.pinned) 1L else 0L)
             stmt.bindText(13, incoming.status.wire)
             stmt.bindLong(14, incoming.sortOrder.toLong())

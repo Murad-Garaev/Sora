@@ -21,29 +21,28 @@ class BaseToolCatalogAndDecoratorTest {
     @Test
     fun coreLockedToolsCannotBeDisabledThroughSanitization() {
         val sanitized = BaseToolCatalog.sanitizeDisabled(
-            setOf("read", "write", "edit", "ls", "grep", "find", "bash", "ask_user_question", "web_search", "job", "unknown_tool"),
+            setOf("read", "write", "edit", "ls", "grep", "find", "bash", "system_shell", "ask_user_question", "web_search", "job", "unknown_tool"),
         )
         assertEquals(setOf("web_search", "job"), sanitized)
         BaseToolCatalog.CORE_LOCKED_IDS.forEach { id ->
             assertTrue("$id must remain enabled", BaseToolCatalog.isEnabled(id, setOf(id)))
         }
+        assertTrue(BaseToolCatalog.isEnabled("system_shell", setOf("system_shell")))
         assertFalse(BaseToolCatalog.isEnabled("web_search", sanitized))
         assertFalse(BaseToolCatalog.isEnabled("job", sanitized))
         assertTrue(BaseToolCatalog.isEnabled("goal", sanitized))
     }
 
     @Test
-    fun availableBaseToolsRespectsPlatformAndSystemShell() {
-        val desktop = BaseToolCatalog.availableFor(BaseToolPlatform.DESKTOP, hasSystemShell = false)
+    fun availableBaseToolsExcludesCoreLockedSystemShell() {
+        val desktop = BaseToolCatalog.availableFor(BaseToolPlatform.DESKTOP)
         assertFalse(desktop.any { it.id == "calendar" || it.id == "system_shell" })
         assertTrue(desktop.any { it.id == "web_search" && it.available })
 
-        val androidNormal = BaseToolCatalog.availableFor(BaseToolPlatform.ANDROID, hasSystemShell = false)
-        assertTrue(androidNormal.any { it.id == "calendar" && it.available })
-        assertTrue(androidNormal.any { it.id == "system_shell" && !it.available })
-
-        val androidRoot = BaseToolCatalog.availableFor(BaseToolPlatform.ANDROID, hasSystemShell = true)
-        assertTrue(androidRoot.any { it.id == "system_shell" && it.available })
+        val android = BaseToolCatalog.availableFor(BaseToolPlatform.ANDROID)
+        assertTrue(android.any { it.id == "calendar" && it.available })
+        assertFalse(android.any { it.id == "system_shell" })
+        assertTrue(BaseToolCatalog.isCoreLocked("system_shell"))
     }
 
     @Test

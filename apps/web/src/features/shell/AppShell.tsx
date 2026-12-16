@@ -4,6 +4,7 @@ import { useI18n } from "../../i18n";
 import {
   consumePendingDesktopNavigateCommand,
   onDesktopNavigateCommand,
+  subscribeDesktopSystemResumed,
   type DesktopNavigateCommand,
   updateDesktopTrayState,
 } from "../../platform/bridge";
@@ -16,6 +17,7 @@ import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useStreamStore } from "../../stores/streamStore";
 import { useSuperStore } from "../../stores/superStore";
+import { DESKTOP_UPDATE_INTERVAL_MS, useUpdateStore } from "../../stores/updateStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
 import { isWorkbenchScopeRemote } from "../../workbench/scopeRemote";
 import { Button, NoticeBar } from "../../ui";
@@ -73,6 +75,7 @@ export function AppShell() {
   const workbenchOpen = useWorkbenchStore((s) => s.open);
   const togglePanel = useWorkbenchStore((s) => s.togglePanel);
   const toggleWorkbench = useWorkbenchStore((s) => s.toggleWorkbench);
+  const desktopVersion = useConnectionStore((s) => s.desktopEnv?.version);
   const isElectron = useConnectionStore((s) => Boolean(s.desktopEnv?.isElectron));
   const pendingJump = useDesignPreviewStore((s) => s.pendingJump);
   const clearPendingJump = useDesignPreviewStore((s) => s.clearPendingJump);
@@ -362,6 +365,47 @@ export function AppShell() {
       unsubscribe();
     };
   }, [handleNavigateCommand, isElectron]);
+
+  useEffect(() => {
+    if (!isElectron) return undefined;
+    useUpdateStore.getState().syncAppVersion(desktopVersion);
+
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+    const startupTimer = setTimeout(() => {
+      void useUpdateStore.getState().checkIfDue("startup", { currentVersion: desktopVersion });
+    }, 3_000);
+    const intervalTimer = setInterval(() => {
+      void useUpdateStore.getState().checkIfDue("interval", { currentVersion: desktopVersion });
+    }, DESKTOP_UPDATE_INTERVAL_MS);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      void useUpdateStore.getState().checkIfDue("focus", { currentVersion: desktopVersion });
+    };
+    const onOnline = () => {
+      void useUpdateStore.getState().checkIfDue("online", { currentVersion: desktopVersion });
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    window.addEventListener("online", onOnline);
+
+    const unsubResume = subscribeDesktopSystemResumed(() => {
+      if (resumeTimer !== null) clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(() => {
+        void useUpdateStore.getState().checkIfDue("resume", { currentVersion: desktopVersion });
+      }, 5_000);
+    });
+
+    return () => {
+      clearTimeout(startupTimer);
+      clearInterval(intervalTimer);
+      if (resumeTimer !== null) clearTimeout(resumeTimer);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.removeEventListener("online", onOnline);
+      unsubResume();
+    };
+  }, [desktopVersion, isElectron]);
 
   useEffect(() => {
     if (!isElectron) return undefined;

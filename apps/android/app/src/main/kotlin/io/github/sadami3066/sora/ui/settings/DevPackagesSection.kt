@@ -34,6 +34,7 @@ import io.github.sadami3066.sora.data.DevPackageCatalog
 import io.github.sadami3066.sora.data.DevPackagesState
 import io.github.sadami3066.sora.data.label
 import io.github.sadami3066.sora.design.DdGroupCard
+import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.DdListRow
@@ -43,7 +44,6 @@ import io.github.sadami3066.sora.design.DdSectionLabel
 import io.github.sadami3066.sora.design.DdShapes
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSpinner
-import io.github.sadami3066.sora.design.DdSwitch
 import io.github.sadami3066.sora.design.DdTextAction
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.soraColors
@@ -69,7 +69,6 @@ internal fun DevPackagesSection(
     var customization by remember { mutableStateOf(store.load()) }
     var openedBundle by remember { mutableStateOf<DevBundle?>(null) }
     var sheetMode by remember { mutableStateOf(DevSheetMode.DETAIL) }
-    var mirrorError by remember { mutableStateOf(false) }
     val operation = state.operation
 
     fun persist(next: DevBundleCustomization) {
@@ -77,19 +76,8 @@ internal fun DevPackagesSection(
         scope.launch(Dispatchers.IO) { store.save(next) }
     }
 
-    fun toggleMirror(mirrorId: String) {
-        val current = customization.mirrorIds().toMutableList()
-        if (mirrorId in current) {
-            if (current.size == 1) {
-                mirrorError = true
-                return
-            }
-            current.remove(mirrorId)
-        } else {
-            current.add(mirrorId)
-        }
-        mirrorError = false
-        persist(customization.copy(mirrors = current))
+    fun selectMirror(mirrorId: String) {
+        persist(customization.copy(mirrorId = mirrorId))
     }
 
     Column(modifier.fillMaxWidth()) {
@@ -130,7 +118,6 @@ internal fun DevPackagesSection(
                     subtitle = bundle.bodyRes?.let { stringResource(it) },
                     subtitleMaxLines = 2,
                     onClick = {
-                        mirrorError = false
                         sheetMode = DevSheetMode.DETAIL
                         openedBundle = bundle
                     },
@@ -209,7 +196,7 @@ internal fun DevPackagesSection(
                 DevSheetMode.DETAIL -> BundleForm(
                     bundle = bundle,
                     composed = composed,
-                    mirrorIds = customization.mirrorIds(),
+                    mirrorId = customization.effectiveMirrorId(),
                     installedCount = state.installedItemCount(composed),
                     totalCount = state.totalItemCount(composed),
                     installedDownloads = state.installedDownloads,
@@ -218,7 +205,6 @@ internal fun DevPackagesSection(
                     environmentReady = environmentReady,
                     stage = operation?.takeIf { installing }?.stage,
                     onOpenMirrors = {
-                        mirrorError = false
                         sheetMode = DevSheetMode.MIRRORS
                     },
                     onInstall = {
@@ -228,15 +214,14 @@ internal fun DevPackagesSection(
                 )
 
                 DevSheetMode.MIRRORS -> MirrorPicker(
-                    mirrors = customization.mirrorIds(),
-                    error = mirrorError,
+                    selectedMirrorId = customization.effectiveMirrorId(),
                     environmentReady = environmentReady,
                     busy = state.busy,
-                    onToggle = { toggleMirror(it) },
+                    onSelect = { selectMirror(it) },
                     onApply = {
-                        val mirrorIds = customization.mirrorIds()
+                        val mirrorId = customization.effectiveMirrorId()
                         openedBundle = null
-                        onInstallBundle(DevPackageCatalog.mirrorApplyBundle(mirrorIds))
+                        onInstallBundle(DevPackageCatalog.mirrorApplyBundle(mirrorId))
                     },
                 )
             }
@@ -250,14 +235,14 @@ private fun composeBundle(bundle: DevBundle, customization: DevBundleCustomizati
         bundle = bundle,
         extraPackageIds = customization.extrasFor(bundle.id),
         overlayBundleIds = customization.overlaysFor(bundle.id),
-        mirrorIds = customization.mirrorIds(),
+        mirrorId = customization.effectiveMirrorId(),
     )
 
 @Composable
 private fun BundleForm(
     bundle: DevBundle,
     composed: DevBundle,
-    mirrorIds: List<String>,
+    mirrorId: String,
     installedCount: Int,
     totalCount: Int,
     installedDownloads: Set<String>,
@@ -314,8 +299,8 @@ private fun BundleForm(
     DdListRow(
         icon = DdIcons.Download,
         title = stringResource(R.string.dev_mirror_sheet_title),
-        subtitle = apkMirrorSubtitle(mirrorIds),
-        subtitleMaxLines = 2,
+        subtitle = apkMirrorSubtitle(mirrorId),
+        subtitleMaxLines = 1,
         onClick = onOpenMirrors,
         showChevron = true,
         modifier = Modifier.fillMaxWidth(),
@@ -377,61 +362,50 @@ private fun BundleForm(
 }
 
 @Composable
-private fun apkMirrorSubtitle(mirrorIds: List<String>): String {
-    val labels = ArrayList<String>(mirrorIds.size)
-    for (mirror in ApkMirrors.resolve(mirrorIds)) {
-        labels += stringResource(mirror.nameRes)
-    }
-    return labels.joinToString(" / ")
+private fun apkMirrorSubtitle(mirrorId: String): String {
+    val mirror = ApkMirrors.byId(mirrorId) ?: return stringResource(R.string.dev_mirror_auto_name)
+    return stringResource(mirror.nameRes)
 }
 
 @Composable
 private fun MirrorPicker(
-    mirrors: List<String>,
-    error: Boolean,
+    selectedMirrorId: String,
     environmentReady: Boolean,
     busy: Boolean,
-    onToggle: (String) -> Unit,
+    onSelect: (String) -> Unit,
     onApply: () -> Unit,
 ) {
     val colors = soraColors()
     Text(
         text = stringResource(R.string.dev_mirror_sheet_title),
+        modifier = Modifier.padding(bottom = DdSpacing.Md),
         style = DdType.heading,
         color = colors.ink,
     )
-    Text(
-        text = stringResource(R.string.dev_mirror_sheet_subtitle),
-        modifier = Modifier.padding(top = DdSpacing.Xs, bottom = DdSpacing.Md),
-        style = DdType.bodySmall,
-        color = colors.inkSecondary,
+    DdListRow(
+        title = stringResource(R.string.dev_mirror_auto_name),
+        onClick = { onSelect(ApkMirrors.AUTO_ID) },
+        modifier = Modifier.fillMaxWidth(),
+        trailing = {
+            if (selectedMirrorId == ApkMirrors.AUTO_ID) {
+                DdIcon(icon = DdIcons.Check, tint = colors.accent, size = 18.dp)
+            }
+        },
     )
-    for ((index, mirror) in ApkMirrors.all.withIndex()) {
-        if (index > 0) DdRowDivider()
-        val checked = mirror.id in mirrors
+    for (mirror in ApkMirrors.all) {
+        DdRowDivider()
+        val selected = mirror.id == selectedMirrorId
         DdListRow(
             title = stringResource(mirror.nameRes),
             subtitle = mirror.baseUrl,
             subtitleMaxLines = 1,
-            onClick = { onToggle(mirror.id) },
+            onClick = { onSelect(mirror.id) },
             modifier = Modifier.fillMaxWidth(),
             trailing = {
-                DdSwitch(
-                    checked = checked,
-                    onCheckedChange = { onToggle(mirror.id) },
-                    stateDescription = stringResource(
-                        if (checked) R.string.settings_switch_on else R.string.settings_switch_off,
-                    ),
-                )
+                if (selected) {
+                    DdIcon(icon = DdIcons.Check, tint = colors.accent, size = 18.dp)
+                }
             },
-        )
-    }
-    if (error) {
-        Text(
-            text = stringResource(R.string.dev_mirror_required),
-            modifier = Modifier.padding(top = DdSpacing.Sm),
-            style = DdType.bodySmall,
-            color = colors.danger,
         )
     }
     Spacer(Modifier.height(DdSpacing.Lg))
@@ -446,7 +420,7 @@ private fun MirrorPicker(
             text = stringResource(R.string.dev_mirror_apply),
             onClick = onApply,
             modifier = Modifier.fillMaxWidth(),
-            enabled = mirrors.isNotEmpty() && !busy,
+            enabled = !busy,
         )
     }
 }

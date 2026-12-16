@@ -70,6 +70,7 @@ internal fun SuperTopBar(
     onRequestArchiveAndReset: () -> Unit,
     modifier: Modifier = Modifier,
     usage: SessionUsage? = null,
+    archiveEnabled: Boolean = true,
     onOpenUsage: () -> Unit = {},
     onOpenSettings: (() -> Unit)? = null,
 ) {
@@ -160,16 +161,18 @@ internal fun SuperTopBar(
                                     testTag = "super_menu_settings",
                                 )
                             }
-                            DdRowDivider()
-                            DdMenuItem(
-                                text = stringResource(R.string.super_chat_menu_archive),
-                                icon = DdIcons.Archive,
-                                onClick = {
-                                    menuOpen = false
-                                    onRequestArchiveAndReset()
-                                },
-                                testTag = "super_menu_archive",
-                            )
+                            if (archiveEnabled) {
+                                DdRowDivider()
+                                DdMenuItem(
+                                    text = stringResource(R.string.super_chat_menu_archive),
+                                    icon = DdIcons.Archive,
+                                    onClick = {
+                                        menuOpen = false
+                                        onRequestArchiveAndReset()
+                                    },
+                                    testTag = "super_menu_archive",
+                                )
+                            }
                         }
                     }
                 }

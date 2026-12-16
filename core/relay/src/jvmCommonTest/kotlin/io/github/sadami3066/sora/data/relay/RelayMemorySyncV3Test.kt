@@ -748,6 +748,39 @@ class RelayMemorySyncV3Test {
             memory.saveEvent(MemoryEventDraft(content = "After reject ${clean.id}"))
             assertTrue(sync.syncNow(manual = true))
             assertEquals(RelayMemorySyncStatus.Synced, sync.state.value.status)
+
+            // Retryable rejection (rate_limited) preserves failed op dirty for retry while acking clean sibling
+            nowMs += 1_000L
+            val retryItem = memory.saveEvent(MemoryEventDraft(content = "Retryable rate limited item"))
+            val acceptedSibling = memory.saveEvent(MemoryEventDraft(content = "Clean sibling item"))
+            var injectRetryable = true
+            fakeClient.onPush = { pushedAccount, ops, completedAt ->
+                fakeClient.pushedOps += RecordedPush(pushedAccount, ops, completedAt)
+                val targetOp = ops.firstOrNull { it.event?.id == retryItem.id }
+                val rejected = if (injectRetryable && targetOp != null) {
+                    injectRetryable = false
+                    listOf(MemoryV3PushRejectedOp(targetOp.opId, "rate_limited"))
+                } else {
+                    emptyList()
+                }
+                RelayMemoryOutcome.Ok(
+                    MemoryV3PushResult(
+                        serverSeq = 40L,
+                        appliedCount = ops.size - rejected.size,
+                        skippedCount = 0,
+                        lastConsolidationAt = completedAt,
+                        rejected = rejected,
+                    ),
+                )
+            }
+
+            assertFalse(sync.syncNow(manual = true))
+            val pendingAfterRateLimit = memory.collectPendingPushBatch("https://relay.example:8443|acct-1", "dev-a")
+            assertEquals(listOf(retryItem.id), pendingAfterRateLimit.mapNotNull { it.event?.id })
+            assertFalse(pendingAfterRateLimit.any { it.event?.id == acceptedSibling.id })
+
+            assertTrue(sync.syncNow(manual = true))
+            assertTrue(memory.collectPendingPushBatch("https://relay.example:8443|acct-1", "dev-a").isEmpty())
         } finally {
             memory.close()
         }

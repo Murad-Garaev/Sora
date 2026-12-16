@@ -30,6 +30,52 @@ internal class ToolResultPostProcessor(
 internal fun ToolExecutionHooks?.withPostProcessing(): ToolExecutionHooks =
     ToolResultPostProcessor(this)
 
+internal class CompositeToolExecutionHooks(
+    private val hooks: List<ToolExecutionHooks>,
+) : ToolExecutionHooks {
+    override suspend fun beforeToolCall(context: ToolCallContext): ToolCallDecision {
+        var current = context
+        for (hook in hooks) {
+            when (val decision = hook.beforeToolCall(current)) {
+                ToolCallDecision.Continue -> Unit
+                is ToolCallDecision.Block -> return decision
+                is ToolCallDecision.Rewrite -> {
+                    current = ToolCallContext(
+                        toolName = current.toolName,
+                        callId = current.callId,
+                        args = decision.args,
+                    )
+                }
+            }
+        }
+        return if (current.args === context.args) {
+            ToolCallDecision.Continue
+        } else {
+            ToolCallDecision.Rewrite(current.args)
+        }
+    }
+
+    override suspend fun afterToolResult(context: ToolResultContext): ToolResultDecision {
+        var currentResult = context.result
+        var modified = false
+        for (hook in hooks) {
+            val stepContext = if (modified) {
+                ToolResultContext(context.toolName, context.callId, context.args, currentResult)
+            } else {
+                context
+            }
+            when (val decision = hook.afterToolResult(stepContext)) {
+                ToolResultDecision.Keep -> Unit
+                is ToolResultDecision.Replace -> {
+                    currentResult = decision.result
+                    modified = true
+                }
+            }
+        }
+        return if (modified) ToolResultDecision.Replace(currentResult) else ToolResultDecision.Keep
+    }
+}
+
 internal fun AgentToolResult.withStructuredDetails(structured: JsonElement): AgentToolResult {
     val details = details as? JsonObject ?: JsonObject(emptyMap())
     val existing = details[ToolResultDetails.SORA_KEY] as? JsonObject ?: JsonObject(emptyMap())

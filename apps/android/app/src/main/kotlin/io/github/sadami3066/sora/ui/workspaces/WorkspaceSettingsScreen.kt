@@ -123,10 +123,9 @@ fun WorkspaceSettingsScreen(
     var showBaseToolsSheet by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var showFolderPicker by rememberSaveable(workspace.id) { mutableStateOf(false) }
     var capabilityKind by rememberSaveable(workspace.id) { mutableStateOf<WorkspaceCapabilityKind?>(null) }
-    val availableBaseTools = remember(screenToolsReady) {
+    val availableBaseTools = remember {
         io.github.sadami3066.sora.runtime.BaseToolCatalog.availableFor(
             platform = io.github.sadami3066.sora.runtime.BaseToolPlatform.ANDROID,
-            hasSystemShell = screenToolsReady,
         )
     }
     var agentsDocSet by remember(workspace.id) { mutableStateOf<Boolean?>(null) }

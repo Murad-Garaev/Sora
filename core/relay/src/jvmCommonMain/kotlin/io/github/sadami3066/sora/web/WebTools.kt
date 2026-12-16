@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.web
 
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
+import io.github.sadami3066.sora.sdk.agent.ToolExecutionMode
 import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
 import io.github.sadami3066.sora.sdk.coding.tools.textResult
@@ -73,13 +74,14 @@ private fun webSearchTool(provider: WebProvider): CodingTool = CodingTool(
         WEB_CITE_GUIDELINE,
         "Search before answering questions about current events or facts you do not know.",
     ),
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         webToolResult {
             val query = args.requiredString("query")
             val maxResults = (args.intOrNull("maxResults") ?: DEFAULT_SEARCH_RESULTS)
                 .coerceIn(1, WEB_SEARCH_MAX_RESULTS)
-            textResult(searchOutput(query, provider.search(query, maxResults)))
+            textResult(searchOutput(query, provider.search(query, maxResults, signal)))
         }
     },
 )
@@ -90,13 +92,14 @@ private fun webFetchTool(provider: WebProvider): CodingTool = CodingTool(
     parameters = fetchParameters,
     label = "web_fetch",
     promptGuidelines = listOf(WEB_CITE_GUIDELINE),
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         webToolResult {
             val url = args.requiredString("url")
             val maxChars = (args.intOrNull("maxChars") ?: DEFAULT_FETCH_CHARS)
                 .coerceIn(1, WEB_FETCH_MAX_CHARS)
-            val content = provider.fetch(url, maxChars)
+            val content = provider.fetch(url, maxChars, signal)
             if (content.isBlank()) throw IllegalStateException("Fetch failed: page has no readable text content")
             textResult(fetchOutput(url, content))
         }

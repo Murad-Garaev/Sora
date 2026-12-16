@@ -11,6 +11,7 @@ import type {
   HostCustomModelDto,
   HostCustomProviderDto,
   HostDeviceFsRootsResponse,
+  HostDispatchedCardDto,
   HostDoctorReportDto,
   HostFsListResponse,
   HostFsReadResponse,
@@ -762,9 +763,39 @@ export class MockHostClient extends HostClient {
     return clone(this.data.superHost);
   }
 
+  override async forceTakeoverSuperHost(): Promise<HostSuperHostResponseDto> {
+    this.data.superHost.status.mode = "local_host";
+    this.data.superHost.status.notice = null;
+    this.data.superHost.status.noticeKind = null;
+    this.data.superHost.status.noticeArg = null;
+    this.data.superHost.status.error = null;
+    this.data.superState.hostStatus = clone(this.data.superHost.status);
+    this.emit({ type: "super_host_changed" });
+    return clone(this.data.superHost);
+  }
+
+  override async getSuperCard(cardId: string): Promise<HostDispatchedCardDto> {
+    const payload = this.data.superState.presentedCards?.[cardId] ?? null;
+    return {
+      cardId,
+      botRef: "bot:local:home",
+      toolName: "card",
+      title: cardId,
+      payload,
+      outputText: "",
+      createdAt: Date.now(),
+    };
+  }
+
   override async dismissSuperHostNotice(): Promise<HostHealthDto> {
     this.data.superHost.status.notice = null;
-    if (this.data.superState.hostStatus) this.data.superState.hostStatus.notice = null;
+    this.data.superHost.status.noticeKind = null;
+    this.data.superHost.status.noticeArg = null;
+    if (this.data.superState.hostStatus) {
+      this.data.superState.hostStatus.notice = null;
+      this.data.superState.hostStatus.noticeKind = null;
+      this.data.superState.hostStatus.noticeArg = null;
+    }
     return okHealth();
   }
 

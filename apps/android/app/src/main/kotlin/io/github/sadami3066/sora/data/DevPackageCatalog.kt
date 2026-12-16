@@ -35,7 +35,8 @@ data class DevDownload(
     fun installedCheckExpr(): String =
         "( ( [ -f $markerPath ] && [ \"\$(cat $markerPath 2>/dev/null || true)\" = \"$sha256\" ] && ($readyCheckExpr) ) || ( [ ! -f $markerPath ] && ($readyCheckExpr) ) )"
 
-    fun installCommand(): String {
+    fun installCommand(urls: List<String> = listOf(url)): String {
+        val candidates = urls.ifEmpty { listOf(url) }
         val dir = DOWNLOAD_DIR
         val file = "$dir/$fileName"
         val part = "$file.part"
@@ -48,21 +49,35 @@ data class DevDownload(
         return buildString {
             append("if [ -f $markerPath ] && [ \"\$(cat $markerPath 2>/dev/null || true)\" = \"$sha256\" ] && ($readyCheckExpr); then exit 0; fi; ")
             append("mkdir -p $dir $targetDir && ")
-            append("if [ -f $part ]; then ")
-            append("if ! echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1; then ")
-            append("if ! (curl $curlFlags -C - -o $part $url && echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1); then ")
-            append("rm -f $part && curl $curlFlags -o $part $url && (echo \"$sha256  $part\" | sha256sum -c - || { rm -f $part; exit 1; }); ")
-            append("fi; ")
-            append("fi; ")
-            append("else ")
-            append("curl $curlFlags -o $part $url && (echo \"$sha256  $part\" | sha256sum -c - || { rm -f $part; exit 1; }); ")
-            append("fi && ")
+            if (candidates.size <= 1) {
+                val targetUrl = candidates.first()
+                append("if [ -f $part ]; then ")
+                append("if ! echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1; then ")
+                append("if ! (curl $curlFlags -C - -o $part $targetUrl && echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1); then ")
+                append("rm -f $part && curl $curlFlags -o $part $targetUrl && (echo \"$sha256  $part\" | sha256sum -c - || { rm -f $part; exit 1; }); ")
+                append("fi; ")
+                append("fi; ")
+                append("else ")
+                append("curl $curlFlags -o $part $targetUrl && (echo \"$sha256  $part\" | sha256sum -c - || { rm -f $part; exit 1; }); ")
+                append("fi && ")
+            } else {
+                append("if ! ( [ -f $part ] && echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1 ); then ")
+                append("rm -f $part; __ok=0; ")
+                append("for __u in ${candidates.joinToString(" ") { shellSingleQuote(it) }}; do ")
+                append("if curl $curlFlags -o $part \"\$__u\" && echo \"$sha256  $part\" | sha256sum -c - >/dev/null 2>&1; then __ok=1; break; fi; ")
+                append("rm -f $part; ")
+                append("done; ")
+                append("[ \"\$__ok\" = 1 ] || exit 1; ")
+                append("fi && ")
+            }
             append("mv -f $part $file && $extract && printf '%s\\n' \"$sha256\" > $markerPath && rm -f $file")
         }
     }
 
     companion object {
         private const val DOWNLOAD_DIR = "/tmp/sora-downloads"
+
+        private fun shellSingleQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
     }
 }
 
@@ -80,6 +95,7 @@ data class ApkMirror(
 
 object ApkMirrors {
     const val BRANCH = "v3.24"
+    const val AUTO_ID = "auto"
 
     val official = ApkMirror(
         id = "official",
@@ -101,17 +117,34 @@ object ApkMirrors {
         nameRes = R.string.dev_mirror_tencent_name,
         baseUrl = "https://mirrors.cloud.tencent.com/alpine",
     )
+    val ustc = ApkMirror(
+        id = "ustc",
+        nameRes = R.string.dev_mirror_ustc_name,
+        baseUrl = "https://mirrors.ustc.edu.cn/alpine",
+    )
+    val huawei = ApkMirror(
+        id = "huawei",
+        nameRes = R.string.dev_mirror_huawei_name,
+        baseUrl = "https://mirrors.huaweicloud.com/alpine",
+    )
+    val nju = ApkMirror(
+        id = "nju",
+        nameRes = R.string.dev_mirror_nju_name,
+        baseUrl = "https://mirrors.nju.edu.cn/alpine",
+    )
 
-    val all = listOf(official, aliyun, tuna, tencent)
-    val default = aliyun
+    val all = listOf(aliyun, tencent, tuna, ustc, huawei, nju, official)
+    const val defaultId = AUTO_ID
 
     fun byId(id: String): ApkMirror? = all.firstOrNull { it.id == id }
 
+    fun isValidSelection(id: String): Boolean = id == AUTO_ID || byId(id) != null
+
     fun resolve(ids: Collection<String>): List<ApkMirror> = all.filter { it.id in ids }
 
-    fun lines(ids: Collection<String>): List<String> = resolve(ids).flatMap { it.repositoryLines }
+    fun lines(mirrorId: String): List<String> = byId(mirrorId)?.repositoryLines.orEmpty()
 
-    fun defaultIds(): List<String> = listOf(default.id)
+    fun lines(ids: Collection<String>): List<String> = resolve(ids).flatMap { it.repositoryLines }
 }
 
 data class DevBundle(
@@ -124,18 +157,19 @@ data class DevBundle(
     @StringRes val bodyRes: Int? = null,
     val downloads: List<DevDownload> = emptyList(),
     val mirrorUrls: List<String> = emptyList(),
+    val autoSelectMirror: Boolean = false,
 )
 
 data class DevBundleCustomization(
     val extras: Map<String, List<String>> = emptyMap(),
     val overlays: Map<String, List<String>> = emptyMap(),
-    val mirrors: List<String> = emptyList(),
+    val mirrorId: String = ApkMirrors.AUTO_ID,
 ) {
     fun extrasFor(bundleId: String): List<String> = extras[bundleId].orEmpty()
 
     fun overlaysFor(bundleId: String): List<String> = overlays[bundleId].orEmpty()
 
-    fun mirrorIds(): List<String> = mirrors.ifEmpty { ApkMirrors.defaultIds() }
+    fun effectiveMirrorId(): String = mirrorId.takeIf(ApkMirrors::isValidSelection) ?: ApkMirrors.AUTO_ID
 }
 
 object DevPackageCatalog {
@@ -294,7 +328,7 @@ object DevPackageCatalog {
         bundle: DevBundle,
         extraPackageIds: Collection<String> = emptyList(),
         overlayBundleIds: Collection<String> = emptyList(),
-        mirrorIds: Collection<String> = emptyList(),
+        mirrorId: String = ApkMirrors.AUTO_ID,
     ): DevBundle {
         val overlays = overlayBundleIds
             .distinct()
@@ -309,18 +343,24 @@ object DevPackageCatalog {
         merged += extras
         val ordered = packages.map { it.id }.filter { it in merged }
         val downloads = (bundle.downloads + overlays.flatMap { it.downloads }).distinctBy { it.id }
+        val pinned = ApkMirrors.byId(mirrorId)
         return bundle.copy(
             packageIds = ordered,
             downloads = downloads,
-            mirrorUrls = ApkMirrors.lines(mirrorIds),
+            mirrorUrls = pinned?.repositoryLines.orEmpty(),
+            autoSelectMirror = pinned == null,
         )
     }
 
-    fun mirrorApplyBundle(mirrorIds: Collection<String>): DevBundle = DevBundle(
-        id = "mirrors",
-        titleRes = R.string.dev_mirror_apply_label,
-        packageIds = emptyList(),
-        sizeLabel = "",
-        mirrorUrls = ApkMirrors.lines(mirrorIds),
-    )
+    fun mirrorApplyBundle(mirrorId: String): DevBundle {
+        val pinned = ApkMirrors.byId(mirrorId)
+        return DevBundle(
+            id = "mirrors",
+            titleRes = R.string.dev_mirror_apply_label,
+            packageIds = emptyList(),
+            sizeLabel = "",
+            mirrorUrls = pinned?.repositoryLines.orEmpty(),
+            autoSelectMirror = pinned == null,
+        )
+    }
 }

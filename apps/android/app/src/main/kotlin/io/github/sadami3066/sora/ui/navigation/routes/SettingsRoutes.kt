@@ -70,6 +70,7 @@ internal fun SettingsRoute(
         },
     )
     val updateUi by dependencies.updateManager.ui.collectAsStateWithLifecycle()
+    LaunchedEffect(dependencies.updateManager) { dependencies.updateManager.maybeAutoCheck() }
     SettingsScreen(
         nickname = ui.nickname,
         avatar = ui.avatar,
@@ -208,7 +209,12 @@ internal fun SuperSettingsRoute(
                 )
             }
         } else {
-            scope.launch { localUpdate() }
+            scope.launch {
+                localUpdate()
+                if (hostStatus.mode == SuperHostMode.LOCAL_HOST) {
+                    runCatching { dependencies.superRuntime.patchSuperSettings(patch) }
+                }
+            }
         }
     }
 
@@ -229,7 +235,12 @@ internal fun SuperSettingsRoute(
                 )
             }
         } else {
-            scope.launch { dependencies.appPreferences.resetSuperDefaults() }
+            scope.launch {
+                dependencies.appPreferences.resetSuperDefaults()
+                if (hostStatus.mode == SuperHostMode.LOCAL_HOST) {
+                    runCatching { dependencies.superRuntime.updateSuperSettings(SuperRuntimeSettings().normalized()) }
+                }
+            }
         }
     }
 
@@ -343,7 +354,18 @@ internal fun SuperSettingsRoute(
             AgentsDocSheet(
                 cwd = routerWorkspaceCwd,
                 agentDocStore = dependencies.agentDocStore,
-                onSaved = {},
+                onSaved = {
+                    if (hostStatus.mode == SuperHostMode.LOCAL_HOST) {
+                        scope.launch {
+                            runCatching {
+                                val doc = withContext(Dispatchers.IO) {
+                                    dependencies.agentDocStore.read(routerWorkspaceCwd)
+                                }
+                                dependencies.superRuntime.writeSuperInstructions(doc?.content.orEmpty())
+                            }
+                        }
+                    }
+                },
                 onDismiss = { showInstructions = false },
                 noteRes = R.string.super_agents_doc_note,
             )

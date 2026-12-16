@@ -68,4 +68,6 @@ interface RemoteBotDispatchGateway {
     fun markDeviceOffline(deviceId: String) {}
 
     fun markDeviceOnline(deviceId: String) {}
+
+    suspend fun setBotEnabledInSuper(blueprint: BotBlueprint, enabled: Boolean) {}
 }

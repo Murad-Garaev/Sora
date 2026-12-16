@@ -174,7 +174,7 @@ Configuration is entirely `SORA_*` environment variables (`SORA_PORT`, `SORA_DAT
 
 ## Protocol package
 
-`@sora/protocol` `0.1.3` is the canonical wire definition: client/server frame types and validators (`frames.ts`), Memory v3 sync schemas (`memory.ts`), HTTP DTOs (`http.ts`), and shared JSON vectors under `vectors/`. The Relay and both Kotlin clients validate against the same shapes, and the vector files are used by both TypeScript and Kotlin tests. Details are on the [Wire Protocol](/architecture/protocol) page.
+`@sora/protocol` `0.1.4` is the canonical wire definition: client/server frame types and validators (`frames.ts`), Memory v3 sync schemas (`memory.ts`), HTTP DTOs (`http.ts`), and shared JSON vectors under `vectors/`. The Relay and both Kotlin clients validate against the same shapes, and the vector files are used by both TypeScript and Kotlin tests. Details are on the [Wire Protocol](/architecture/protocol) page.
 
 ## Plugin platform
 

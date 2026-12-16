@@ -29,6 +29,7 @@ kotlin {
                 api(libs.pi.coding.agent)
                 implementation(libs.androidx.sqlite.bundled)
                 implementation(libs.okio)
+                implementation(libs.re2j)
             }
         }
 

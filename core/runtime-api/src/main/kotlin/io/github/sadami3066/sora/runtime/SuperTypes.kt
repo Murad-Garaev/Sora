@@ -13,6 +13,13 @@ enum class SuperHostMode {
     HANDOVER_SWITCHING,
 }
 
+enum class SuperHostNoticeKind {
+    MODEL_FALLBACK,
+    MESH_UPGRADE,
+    SYNCING_SNAPSHOT,
+    SYNC_FAILED,
+}
+
 data class SuperHostStatus(
     val mode: SuperHostMode = SuperHostMode.LOCAL_STANDALONE,
     val selfDeviceId: String = SuperRuntime.DEFAULT_LOCAL_DEVICE_ID,
@@ -23,6 +30,8 @@ data class SuperHostStatus(
     val hostOnline: Boolean = true,
     val lastSyncedAt: Long? = null,
     val notice: String? = null,
+    val noticeKind: SuperHostNoticeKind? = null,
+    val noticeArg: String? = null,
     val error: String? = null,
 ) {
     val isReadOnlyOffline: Boolean
@@ -44,6 +53,7 @@ data class SuperHostCandidate(
     val isSelf: Boolean,
     val isCurrentHost: Boolean,
     val lastSeen: Long = 0L,
+    val remoteAccessDisabled: Boolean = false,
 )
 
 data class SuperModelCatalog(
@@ -82,6 +92,7 @@ data class SuperHostSnapshotData(
     val canonicalWhitelist: Map<String, Boolean> = emptyMap(),
     val timers: List<SuperTimerExport> = emptyList(),
     val blueprints: List<BotBlueprint> = emptyList(),
+    val cards: List<DispatchedCardRef> = emptyList(),
 )
 
 sealed interface SuperSwitchHostResult {
@@ -106,6 +117,7 @@ data class BotCapabilitiesSummary(
     val memoryDispatch: Boolean = false,
     val memoryScope: MemoryAccessScope = MemoryAccessScope.PERSONAL,
     val disabledBaseTools: List<String> = emptyList(),
+    val systemShell: String? = null,
 )
 
 data class BotBlueprint(
@@ -170,6 +182,7 @@ sealed interface BotDispatchProgressEvent {
         override val dispatchId: String,
         val status: BotDispatchStatus,
         val activeStepText: String? = null,
+        val isProgress: Boolean = true,
     ) : BotDispatchProgressEvent
 
     data class ApprovalRequested(
@@ -385,6 +398,7 @@ interface SuperRuntime {
     suspend fun changeSuperThinking(thinkingLevel: ThinkingLevel)
     suspend fun resolveArtifactFile(refOrPath: String): File?
     fun cardById(cardId: String): DispatchedCardRef?
+    fun allCards(): List<DispatchedCardRef> = emptyList()
     fun dismissError()
     fun dismissHostNotice() {}
     suspend fun listSuperModels(): SuperModelCatalog? = null
@@ -401,6 +415,7 @@ interface SuperRuntime {
     suspend fun runSuperTimerNow(id: String): Boolean = false
     suspend fun stageClientAttachment(name: String, file: File): String? = file.absolutePath
     suspend fun retryHostConnection() {}
+    suspend fun forceTakeoverWithoutSnapshot() {}
 
     companion object {
         private val DEFAULT_LOCAL_HOST_STATUS: StateFlow<SuperHostStatus> =

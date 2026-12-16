@@ -74,6 +74,7 @@ export function SuperWorkspace({
   const refreshSuperModels = useSuperStore((s) => s.refreshSuperModels);
   const switchSuperHost = useSuperStore((s) => s.switchSuperHost);
   const retryHost = useSuperStore((s) => s.retryHost);
+  const forceTakeoverHost = useSuperStore((s) => s.forceTakeoverHost);
   const dismissHostNotice = useSuperStore((s) => s.dismissHostNotice);
   const refreshTeam = useSuperStore((s) => s.refreshTeam);
   const sendPrompt = useSuperStore((s) => s.sendPrompt);
@@ -95,6 +96,7 @@ export function SuperWorkspace({
 
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmTakeover, setConfirmTakeover] = useState(false);
+  const [confirmForceTakeover, setConfirmForceTakeover] = useState(false);
   const [takingOver, setTakingOver] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -452,9 +454,9 @@ export function SuperWorkspace({
               percent={ctxPct}
               usage={usage}
               compacting={compacting}
-              busy={busy}
+              busy={busy || readOnlyHost}
               onCompact={() => {
-                if (!client) return;
+                if (!client || readOnlyHost) return;
                 setCompacting(true);
                 void compact(client)
                   .catch((err) => {
@@ -468,7 +470,7 @@ export function SuperWorkspace({
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={resetting || busy}
+                  disabled={resetting || busy || readOnlyHost}
                   onClick={() => setConfirmReset(true)}
                 >
                   {t("super.reset")}
@@ -535,15 +537,52 @@ export function SuperWorkspace({
 
       {hostSwitching && (
         <div className="shrink-0 px-5 pb-1">
-          <div
-            className="flex items-center justify-between gap-2 rounded-[10px] px-3.5 py-2 text-[12.5px]"
-            style={{
-              background: "var(--pi-paper)",
-              color: "var(--pi-ink-secondary)",
-            }}
-          >
-            <span>{t("super.hostSwitching")}</span>
-          </div>
+          {hostStatus?.noticeKind === "sync_failed" ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] px-3.5 py-2 text-[12.5px]"
+              style={{
+                background: "var(--pi-paper)",
+                color: "var(--pi-ink)",
+              }}
+            >
+              <span>{t("super.hostSyncFailed")}</span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={takingOver}
+                  onClick={() => {
+                    if (client) void retryHost(client);
+                  }}
+                >
+                  {t("super.hostRetry")}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={takingOver}
+                  onClick={() => setConfirmForceTakeover(true)}
+                >
+                  {takingOver && <IconLoader2 size={13} className="animate-spin" />}
+                  <span>{t("super.hostForceTakeover")}</span>
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div
+              className="flex items-center justify-between gap-2 rounded-[10px] px-3.5 py-2 text-[12.5px]"
+              style={{
+                background: "var(--pi-paper)",
+                color: "var(--pi-ink-secondary)",
+              }}
+            >
+              <span>
+                {hostStatus?.noticeKind === "syncing_snapshot"
+                  ? t("super.hostSyncingSnapshot")
+                  : t("super.hostSwitching")}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -551,7 +590,11 @@ export function SuperWorkspace({
         <div className="shrink-0 px-5 pt-1">
           <NoticeBar
             tone="info"
-            message={t("super.hostModelFallback", { model: hostStatus.notice })}
+            message={
+              hostStatus.noticeKind === "mesh_upgrade"
+                ? t("super.hostMeshUpgradeNotice", { devices: hostStatus.noticeArg || "" })
+                : t("super.hostModelFallback", { model: hostStatus.noticeArg || hostStatus.notice })
+            }
             action={
               <Button
                 variant="ghost"
@@ -788,6 +831,28 @@ export function SuperWorkspace({
             .catch((err) => {
               useSuperStore.setState({
                 error: err instanceof Error ? err.message : "Failed to switch host",
+              });
+            })
+            .finally(() => setTakingOver(false));
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmForceTakeover}
+        onOpenChange={setConfirmForceTakeover}
+        title={t("super.hostForceTakeoverTitle")}
+        description={t("super.hostForceTakeoverDesc")}
+        confirmLabel={t("super.hostForceTakeover")}
+        cancelLabel={t("common.cancel")}
+        danger={false}
+        onConfirm={() => {
+          if (!client) return;
+          setTakingOver(true);
+          setConfirmForceTakeover(false);
+          void forceTakeoverHost(client)
+            .catch((err) => {
+              useSuperStore.setState({
+                error: err instanceof Error ? err.message : "Failed to force takeover",
               });
             })
             .finally(() => setTakingOver(false));

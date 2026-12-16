@@ -126,7 +126,7 @@ class ScreenBatchToolTest {
             null,
             null,
         )
-        assertNull(pkgStopped.isError)
+        assertEquals(true, pkgStopped.isError)
         val pkgJson = Json.parseToJsonElement((pkgStopped.content.single() as TextContent).text).jsonObject
         assertEquals(false, pkgJson["ok"]?.jsonPrimitive?.booleanOrNull)
         assertEquals("package_changed", pkgJson["stoppedReason"]?.jsonPrimitive?.contentOrNull)
@@ -254,7 +254,7 @@ class ScreenBatchToolTest {
             null,
         )
 
-        assertNull(result.isError)
+        assertEquals(true, result.isError)
         assertEquals(0, controller.actionCalls)
         val json = Json.parseToJsonElement((result.content.single() as TextContent).text).jsonObject
         assertEquals(false, json["ok"]?.jsonPrimitive?.booleanOrNull)
@@ -284,7 +284,7 @@ class ScreenBatchToolTest {
             null,
         )
 
-        assertNull(result.isError)
+        assertEquals(true, result.isError)
         assertEquals(1, controller.actionCalls)
         val json = Json.parseToJsonElement((result.content.single() as TextContent).text).jsonObject
         assertEquals(false, json["ok"]?.jsonPrimitive?.booleanOrNull)

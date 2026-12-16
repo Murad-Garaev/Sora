@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonObject
 
 private const val REMINDER_PREFIX = "[Reminder]"
 private const val BOT_UPDATE_PREFIX = "[Bot update]"
+private const val GROUP_UPDATE_PREFIX = "[Group update]"
 private const val SORA_DISPATCH_PREFIX = SessionJsonlHistoryOps.SORA_DISPATCH_PREFIX
 private const val GROUP_DISPATCH_PREFIX = SessionJsonlHistoryOps.GROUP_DISPATCH_PREFIX
 
@@ -109,7 +110,7 @@ object HistoryMapper {
                         flush()
                         val text = message.content.asText()
                         val trimmedStart = text.trimStart()
-                        if (trimmedStart.startsWith(BOT_UPDATE_PREFIX)) {
+                        if (trimmedStart.startsWith(BOT_UPDATE_PREFIX) || trimmedStart.startsWith(GROUP_UPDATE_PREFIX)) {
                             continue
                         }
                         val blocks = (message.content as? BlockContent)?.blocks.orEmpty()

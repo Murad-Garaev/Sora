@@ -36,7 +36,7 @@ internal class AutoRetryController(
     private val onFailure: (String, String?) -> Unit = { _, _ -> },
     private val now: () -> Long = System::currentTimeMillis,
     private val delayMillis: Long = 2_000L,
-    private val maxAttempts: Int = 5,
+    private val maxAttempts: Int = 3,
 ) {
     private data class RetryState(
         val attempts: Int,
@@ -70,7 +70,8 @@ internal class AutoRetryController(
         val token = Any()
         val job = scope.launch {
             store.updateIfPresent(sessionId) { it.markRetryScheduled(attempt, now()) }
-            delay(delayMillis)
+            val backoffMs = (delayMillis * (1L shl (attempt - 1).coerceAtMost(3))).coerceAtLeast(1L)
+            delay(backoffMs)
             if (states[sessionId]?.token !== token) return@launch
             if (!awaitIdle(sessionId, token)) {
                 if (states[sessionId]?.token !== token) return@launch

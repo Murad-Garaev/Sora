@@ -293,7 +293,8 @@ class RemoteSuperServer(
     }
 
     private suspend fun handleInstructionsSet(frame: RelayServerFrame.Route) {
-        val content = frame.params.str("content") ?: throw IllegalArgumentException("content is required")
+        val content = (frame.params["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw IllegalArgumentException("content is required")
         orchestrator.writeSuperInstructions(content)
         respondOk(frame.id, buildJsonObject { put("ok", true) })
     }
@@ -554,6 +555,19 @@ class RemoteSuperServer(
                     )
                 }
             }
+            launch {
+                orchestrator.cardsUpdated.collect { cards ->
+                    if (!isActiveHost() || mainSubscribers.isEmpty()) return@collect
+                    broadcastMain(
+                        buildSuperEvent(
+                            "cards",
+                            buildJsonObject {
+                                put("cards", buildJsonArray { cards.forEach { add(SuperWireCodec.encodeCardRef(it)) } })
+                            },
+                        ),
+                    )
+                }
+            }
         }
     }
 
@@ -570,6 +584,10 @@ class RemoteSuperServer(
             buildJsonArray { orchestrator.pendingBotQuestions.value.forEach { add(SuperWireCodec.encodePendingQuestion(it)) } },
         )
         put("blueprints", buildJsonArray { orchestrator.blueprints.value.forEach { add(SuperWireCodec.encodeBlueprint(it)) } })
+        val cards = orchestrator.allCards()
+        if (cards.isNotEmpty()) {
+            put("cards", buildJsonArray { cards.forEach { add(SuperWireCodec.encodeCardRef(it)) } })
+        }
     }
 
     private fun buildSuperEvent(kind: String, payload: JsonObject): JsonObject = buildJsonObject {

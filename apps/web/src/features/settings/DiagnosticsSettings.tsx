@@ -3,15 +3,14 @@ import { formatDiagStatus } from "../../api/formatters";
 import type { HostDoctorReportDto } from "../../api/types";
 import { useI18n } from "../../i18n";
 import {
-  checkDesktopUpdates,
   clearDesktopCrashLogs,
   type DesktopCrashRecord,
-  type DesktopUpdateCheckResult,
   listDesktopCrashLogs,
   openExternalUrl,
 } from "../../platform/bridge";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { useUpdateStore } from "../../stores/updateStore";
 import { Button, Card, NoticeBar, Skeleton, StatusDot, Switch } from "../../ui";
 import { BrandIcon, PiBrandMark } from "../shared/BrandAssets";
 
@@ -45,8 +44,10 @@ export function DiagnosticsSettings({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateResult, setUpdateResult] = useState<DesktopUpdateCheckResult | null>(null);
+  const checkingUpdate = useUpdateStore((s) => s.checking);
+  const updateResult = useUpdateStore((s) => s.result);
+  const checkIfDue = useUpdateStore((s) => s.checkIfDue);
+  const syncAppVersion = useUpdateStore((s) => s.syncAppVersion);
   const [crashLogs, setCrashLogs] = useState<DesktopCrashRecord[]>([]);
 
   const runCheck = useCallback(async () => {
@@ -63,19 +64,15 @@ export function DiagnosticsSettings({
     }
   }, [client, probeMcp]);
 
+  const currentVersion = desktopEnv?.version || report?.version || "";
+
   const handleCheckUpdate = useCallback(async () => {
     if (!isElectron) {
       await openExternalUrl(RELEASES_PAGE_URL);
       return;
     }
-    setCheckingUpdate(true);
-    try {
-      const res = await checkDesktopUpdates();
-      if (res) setUpdateResult(res);
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }, [isElectron]);
+    await checkIfDue("manual", { currentVersion });
+  }, [checkIfDue, currentVersion, isElectron]);
 
   useEffect(() => {
     void runCheck();
@@ -87,12 +84,16 @@ export function DiagnosticsSettings({
   }, [isElectron]);
 
   useEffect(() => {
-    if (isElectron && autoCheckUpdateTick > 0) {
-      void handleCheckUpdate();
-    }
-  }, [autoCheckUpdateTick, handleCheckUpdate, isElectron]);
+    if (!isElectron) return;
+    if (currentVersion) syncAppVersion(currentVersion);
+    void checkIfDue("page", { currentVersion });
+  }, [checkIfDue, currentVersion, isElectron, syncAppVersion]);
 
-  const currentVersion = desktopEnv?.version || report?.version || "";
+  useEffect(() => {
+    if (isElectron && autoCheckUpdateTick > 0) {
+      void checkIfDue("manual", { currentVersion });
+    }
+  }, [autoCheckUpdateTick, checkIfDue, currentVersion, isElectron]);
 
   return (
     <div className="space-y-6">

@@ -113,34 +113,53 @@ class DevPackageCatalogTest {
     @Test
     fun composeApkDevBundleKeepsBuildToolsAndMirrors() {
         val apkDev = DevPackageCatalog.bundleById("apkdev")!!
-        val composed = DevPackageCatalog.composeBundle(
+        val composedAuto = DevPackageCatalog.composeBundle(
             apkDev,
             extraPackageIds = listOf("git"),
-            mirrorIds = listOf("tuna", "official"),
         )
-        assertEquals(4, composed.downloads.size)
-        assertTrue(composed.packageIds.contains("git"))
+        assertEquals(4, composedAuto.downloads.size)
+        assertTrue(composedAuto.packageIds.contains("git"))
+        assertTrue(composedAuto.autoSelectMirror)
+        assertTrue(composedAuto.mirrorUrls.isEmpty())
+
+        val composedPinned = DevPackageCatalog.composeBundle(
+            apkDev,
+            mirrorId = "tuna",
+        )
+        assertTrue(!composedPinned.autoSelectMirror)
         assertEquals(
             listOf(
-                "https://dl-cdn.alpinelinux.org/alpine/v3.24/main",
-                "https://dl-cdn.alpinelinux.org/alpine/v3.24/community",
                 "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main",
                 "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/community",
             ),
-            composed.mirrorUrls,
+            composedPinned.mirrorUrls,
         )
     }
 
     @Test
-    fun apkMirrorsCoverDefaultAndAllSources() {
+    fun apkMirrorsCoverSevenSourcesAndAutoDefault() {
         assertEquals(
-            listOf("official", "aliyun", "tuna", "tencent"),
+            listOf("aliyun", "tencent", "tuna", "ustc", "huawei", "nju", "official"),
             ApkMirrors.all.map { it.id },
         )
-        assertEquals(listOf("aliyun"), ApkMirrors.defaultIds())
-        assertEquals(2, ApkMirrors.lines(listOf("aliyun")).size)
-        assertEquals(8, ApkMirrors.lines(ApkMirrors.all.map { it.id }).size)
-        assertTrue(ApkMirrors.lines(listOf("nope")).isEmpty())
+        assertEquals(ApkMirrors.AUTO_ID, ApkMirrors.defaultId)
+        assertEquals(2, ApkMirrors.lines("aliyun").size)
+        assertEquals(14, ApkMirrors.lines(ApkMirrors.all.map { it.id }).size)
+        assertTrue(ApkMirrors.lines("nope").isEmpty())
+    }
+
+    @Test
+    fun multiUrlInstallCommandTriesAllRoutesWithShaCheck() {
+        val sdk = DevPackageCatalog.buildTools.first { it.id == "android-sdk" }
+        val command = sdk.installCommand(
+            listOf(
+                "https://ghfast.top/${sdk.url}",
+                sdk.url,
+            ),
+        )
+        assertTrue(command.contains("https://ghfast.top/${sdk.url}"))
+        assertTrue(command.contains(sdk.url))
+        assertTrue(command.contains("sha256sum -c -"))
     }
 
     @Test

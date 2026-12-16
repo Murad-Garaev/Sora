@@ -478,6 +478,7 @@ class AgentService : Service() {
                 if (becameValidated) {
                     graph.relayLive.reconnectNow(forceCycle = handleChanged)
                     scope.launch { runCatching { graph.linuxEnvironment.refreshDns() } }
+                    graph.updateManager.onNetworkValidated()
                 }
             }
 

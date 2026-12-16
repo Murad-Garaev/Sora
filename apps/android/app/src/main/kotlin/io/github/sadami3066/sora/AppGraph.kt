@@ -55,6 +55,7 @@ import io.github.sadami3066.sora.remote.GroupBotTarget
 import io.github.sadami3066.sora.remote.GroupCoordinator
 import io.github.sadami3066.sora.runtime.host.HostAccess
 import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
+import io.github.sadami3066.sora.runtime.host.systemShellTier
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.SoraOAuthCallbackServerFactory
@@ -287,6 +288,10 @@ class AppGraph(context: Context) : AppDependencies {
                 else emptyList()
             },
             attachmentRootProvider = { File(appContext.filesDir, "group-artifacts") },
+            artifactResolver = { ref ->
+                if (unifiedSuperRuntimeLazy.isInitialized()) unifiedSuperRuntime.resolveArtifactFile(ref)
+                else null
+            },
             imageNormalizer = { file ->
                 val normalized = io.github.sadami3066.sora.data.ImageNormalizer.normalize(
                     file,
@@ -348,6 +353,7 @@ class AppGraph(context: Context) : AppDependencies {
                 val mcpServers = runCatching { dataGraph.mcpConfigStore.load().servers.keys.sorted() }
                     .getOrDefault(emptyList())
                 val screenReady = hostAccess.state.value.effective.let { it == HostAccess.ADB || it == HostAccess.ROOT }
+                val currentHostEnv = platformGraph.hostEnvironmentProvider.current()
                 io.github.sadami3066.sora.data.relay.RemoteCapabilitiesInventory(
                     skills = skills,
                     skillItems = skillItems,
@@ -360,8 +366,8 @@ class AppGraph(context: Context) : AppDependencies {
                     browserToolsReady = false,
                     availableBaseTools = io.github.sadami3066.sora.runtime.BaseToolCatalog.availableFor(
                         platform = io.github.sadami3066.sora.runtime.BaseToolPlatform.ANDROID,
-                        hasSystemShell = platformGraph.hostEnvironmentProvider.current().system != null,
                     ),
+                    systemShell = currentHostEnv.systemShellTier(),
                 )
             },
             slashCommands = { cwd ->
@@ -741,6 +747,9 @@ class AppGraph(context: Context) : AppDependencies {
                     ?: SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
             },
             localDeviceNameProvider = ::localDeviceDisplayName,
+            groupExists = { gid ->
+                groupCoordinatorLazy.isInitialized() && groupCoordinator.groups.value.any { it.id == gid }
+            },
         )
     }
 
@@ -889,6 +898,7 @@ class AppGraph(context: Context) : AppDependencies {
             scope = scope,
             currentVersionName = BuildConfig.VERSION_NAME,
             onFailure = { message, error -> Diagnostics.log(appContext, message, error) },
+            routeSelector = dataGraph.downloadRouteSelector,
         )
     }
 
@@ -943,6 +953,7 @@ class AppGraph(context: Context) : AppDependencies {
             skillRepository = skillRepository,
             pluginManager = pluginManager,
             mcpConfigStore = mcpConfigStore,
+            routeSelector = dataGraph.downloadRouteSelector,
         )
     }
 
@@ -1286,6 +1297,7 @@ class AppGraph(context: Context) : AppDependencies {
                 memoryDispatch = c.memoryDispatch ?: false,
                 memoryScope = MemoryAccessScope.fromWire(c.memoryScope),
                 disabledBaseTools = c.disabledBaseTools,
+                systemShell = c.systemShell,
             )
         } ?: BotCapabilitiesSummary()
         val ref = SuperRuntime.canonicalBotRef(bot.deviceId, bot.botId)
@@ -1304,7 +1316,7 @@ class AppGraph(context: Context) : AppDependencies {
             deviceName = bot.deviceName,
             online = bot.online,
             capabilities = caps,
-            enabledInSuper = true,
+            enabledInSuper = bot.enabledInSuper ?: true,
             defaultModel = null,
             groupId = group?.id,
             groupName = group?.name,
@@ -1332,6 +1344,7 @@ class AppGraph(context: Context) : AppDependencies {
         devPackagesReady = {
             platformGraph.hostEnvironmentProvider.current().capabilities.bashAvailable
         },
+        downloadRouteSelector = dataGraph.downloadRouteSelector,
     )
 
     private fun pluginGraphDeps(): PluginGraphDeps = PluginGraphDeps(

@@ -345,7 +345,7 @@ class SuperOrchestratorTest {
         val remoteArtifact = File(root, "remote-log.txt").apply { writeText("remote logs") }
         val localNote = File(root, "notes.md").apply { writeText("# Note") }
         val localImg = File(root, "shot.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        val fakeRemote = FakeRemoteBotGateway(remoteArtifact)
+        val fakeRemote = FakeRemoteBotGateway(remoteArtifact) { nowMs }
         var remoteOnline = true
         lateinit var capturedGateway: BotOrchestrationGateway
 
@@ -569,6 +569,65 @@ class SuperOrchestratorTest {
         job.cancel()
     }
 
+    @Test
+    fun availableBotsOmitsVolatileStatusAndTurnInjectsAndStripsBotsStatus() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val capturedSections = mutableListOf<Map<String, String>>()
+        val capturedHandles = mutableListOf<FakeSessionHandle>()
+        val engine = SuperThreadEngine(
+            superDir = File(root, "super-bots-status"),
+            providers = EmptyProviderDirectory,
+            initialModelConfig = { ModelConfig("fake", fakeModel.id, ThinkingLevel.OFF) },
+            sessionFactory = SuperEngineFactory { _, sessionFile, _, _, extraSectionsProvider ->
+                sessionFile.parentFile?.mkdirs()
+                if (!sessionFile.exists()) sessionFile.writeText("{}\n")
+                capturedSections += extraSectionsProvider()
+                FakeSessionHandle("super-bots-status", sessionFile.absolutePath).also { capturedHandles += it }
+            },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+            selfDeviceIdProvider = { "pc" },
+        )
+        engine.updateBlueprints(
+            listOf(
+                BotBlueprint(
+                    ref = "bot:pc:api",
+                    botId = "api",
+                    name = "API",
+                    deviceId = "pc",
+                    deviceName = "WorkPC",
+                    online = true,
+                    busy = true,
+                    capabilities = io.github.sadami3066.sora.runtime.BotCapabilitiesSummary(systemShell = "adb"),
+                ),
+            ),
+        )
+        engine.ensureLoaded()
+        runCurrent()
+
+        val availableBots = capturedSections.single()["available_bots"].orEmpty()
+        assertTrue(availableBots.contains("bot:pc:api"))
+        assertTrue(availableBots.contains("system_shell=adb"))
+        assertFalse(availableBots.contains("online="))
+        assertFalse(availableBots.contains("state="))
+
+        engine.send(
+            "Check build",
+            caller = io.github.sadami3066.sora.runtime.SuperCallerContext("phone-1", "Pixel", "android"),
+        )
+        runCurrent()
+
+        val wirePrompt = capturedHandles.single().prompts.single().text
+        assertTrue(wirePrompt.contains("[super_caller device=\"Pixel\" platform=\"android\" id=\"phone-1\"]"))
+        assertTrue(wirePrompt.contains("[bots_status API(bot:pc:api):busy]"))
+        assertTrue(wirePrompt.endsWith("\nCheck build"))
+
+        val sanitized = SuperThreadEngine.sanitizeHistory(
+            listOf(AssistantMessage(1L, AssistantRole.USER, wirePrompt)),
+        )
+        assertEquals("Check build", sanitized.single().text)
+    }
+
     private fun BotBlueprint(
         ref: String,
         botId: String,
@@ -588,6 +647,7 @@ class SuperOrchestratorTest {
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
         handlesOut: MutableList<FakeSessionHandle>,
         dir: File = superDir,
+        groupGateway: GroupSuperGateway? = null,
     ): SuperThreadEngine = SuperThreadEngine(
         superDir = dir,
         providers = EmptyProviderDirectory,
@@ -603,10 +663,12 @@ class SuperOrchestratorTest {
         idleDebounceMs = 60_000L,
         clock = { nowMs },
         ioDispatcher = dispatcher,
+        groupGateway = groupGateway,
     )
 
     private class FakeRemoteBotGateway(
         private val remoteArtifactFile: File,
+        private val clock: () -> Long = { 0L },
     ) : RemoteBotDispatchGateway {
         private val _progress = MutableSharedFlow<BotDispatchProgressEvent>(extraBufferCapacity = 16)
         override val progressEvents: SharedFlow<BotDispatchProgressEvent> = _progress.asSharedFlow()
@@ -619,6 +681,10 @@ class SuperOrchestratorTest {
             _milestones.emit(milestone)
         }
 
+        suspend fun emitProgress(event: BotDispatchProgressEvent) {
+            _progress.emit(event)
+        }
+
         override suspend fun dispatch(
             blueprint: BotBlueprint,
             dispatchId: String,
@@ -627,6 +693,7 @@ class SuperOrchestratorTest {
             attachmentPaths: List<String>,
         ): BotDispatchRecord {
             dispatches += blueprint to message
+            val now = clock()
             return BotDispatchRecord(
                 dispatchId = dispatchId,
                 botRef = blueprint.ref,
@@ -636,6 +703,9 @@ class SuperOrchestratorTest {
                 deviceName = blueprint.deviceName,
                 status = BotDispatchStatus.RUNNING,
                 promptPreview = message,
+                startedAt = now,
+                updatedAt = now,
+                lastProgressAt = now,
             )
         }
 
@@ -684,5 +754,138 @@ class SuperOrchestratorTest {
         override fun resolveConfig(config: ModelConfig): ModelConfig = config
         override fun sdkModel(providerId: String, modelId: String): Model? = null
         override fun modelReference(providerId: String, modelId: String): String = "$providerId/$modelId"
+    }
+
+    @Test
+    fun enforcesHeartbeatNonProgressHardTimeoutAttachmentFailFastGroupedExclusionAndInstructionsDelete() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runtime = FakeAgentRuntime()
+        val localWs = File(root, "bots/solo/workspace").apply { mkdirs() }
+        runtime.workspaceList += listOf(
+            RuntimeWorkspace("solo", "Solo", localWs.absolutePath),
+            RuntimeWorkspace("grouped_on", "GroupedOn", File(root, "bots/gon/workspace").apply { mkdirs() }.absolutePath),
+            RuntimeWorkspace("grouped_off", "GroupedOff", File(root, "bots/goff/workspace").apply { mkdirs() }.absolutePath),
+        )
+        runtime.bindBotSession("solo", "bot:solo")
+        val tracker = BotDispatchTracker(File(root, "super-p1"), ioDispatcher = dispatcher, clock = { nowMs })
+        val routerHandles = mutableListOf<FakeSessionHandle>()
+        val remoteArtifact = File(root, "r.txt").apply { writeText("ok") }
+        val fakeRemote = FakeRemoteBotGateway(remoteArtifact) { nowMs }
+        val testGroupGateway = object : GroupSuperGateway {
+            override fun currentGroups() = listOf(
+                io.github.sadami3066.sora.runtime.ProjectGroup(
+                    id = "g-on",
+                    name = "Team On",
+                    memberBotRefs = listOf("bot:${SuperRuntime.DEFAULT_LOCAL_DEVICE_ID}:grouped_on"),
+                    enabledInSuper = true,
+                ),
+                io.github.sadami3066.sora.runtime.ProjectGroup(
+                    id = "g-off",
+                    name = "Team Off",
+                    memberBotRefs = listOf("bot:${SuperRuntime.DEFAULT_LOCAL_DEVICE_ID}:grouped_off"),
+                    enabledInSuper = false,
+                ),
+            )
+            override suspend fun sendToGroup(groupQuery: String, message: String, mentionBotQueries: List<String>, attachmentPaths: List<String>) = error("unused")
+            override suspend fun inspectGroup(groupQuery: String, tail: Int) = error("unused")
+            override suspend fun stopGroup(groupQuery: String) = 0
+        }
+        lateinit var capturedGateway: BotOrchestrationGateway
+        lateinit var capturedEngine: SuperThreadEngine
+        var currentSettings = SuperRuntimeSettings(stallTimeoutMs = 5 * 60_000L, coalesceWindowMs = 0L)
+
+        val orchestrator = SuperOrchestrator(
+            dispatchTracker = tracker,
+            runtimeHost = runtime,
+            localBotWorkspaceDirProvider = { localWs },
+            remoteDispatchGateway = fakeRemote,
+            localBotsProvider = {
+                listOf(
+                    BotBlueprint(SuperRuntime.localBotRef("solo"), "solo", "Solo"),
+                    BotBlueprint(SuperRuntime.localBotRef("grouped_on"), "grouped_on", "GroupedOn"),
+                    BotBlueprint(SuperRuntime.localBotRef("grouped_off"), "grouped_off", "GroupedOff"),
+                )
+            },
+            remoteBotsProvider = {
+                listOf(
+                    BotBlueprint(
+                        ref = SuperRuntime.remoteBotRef("dev-mac", "worker"),
+                        botId = "worker",
+                        name = "Mac Worker",
+                        deviceId = "dev-mac",
+                        deviceName = "Mac",
+                        online = true,
+                    ),
+                )
+            },
+            settingsProvider = { currentSettings },
+            groupGateway = testGroupGateway,
+            scope = backgroundScope,
+            coalesceWindowMs = 0L,
+            watchdogIntervalMs = 100L,
+            clock = { nowMs },
+            threadEngineFactory = { gateway, _, _ ->
+                capturedGateway = gateway
+                newThreadEngine(dispatcher, routerHandles, File(root, "super-p1"), groupGateway = testGroupGateway).also { capturedEngine = it }
+            },
+        )
+        orchestrator.ensureStarted()
+        runCurrent()
+
+        // 1. Grouped bots (both enabled & disabled groups) are excluded from listBots, sendToBot, and [bots_status]
+        val visibleBots = capturedGateway.listBots().map { it.botId }.toSet()
+        assertTrue("solo" in visibleBots)
+        assertFalse("grouped_on" in visibleBots)
+        assertFalse("grouped_off" in visibleBots)
+        val blockedGroupedSend = runCatching { capturedGateway.sendToBot("grouped_off", "hello") }.exceptionOrNull()
+        assertNotNull(blockedGroupedSend)
+        capturedEngine.send("Ping", caller = null)
+        runCurrent()
+        val soloWirePrompt = routerHandles.single().prompts.first().text
+        assertTrue(soloWirePrompt.contains("solo"))
+        assertFalse(soloWirePrompt.contains("grouped_on"))
+        assertFalse(soloWirePrompt.contains("grouped_off"))
+
+        // 2. writeInstructions("") deletes BOTH AGENTS.md and AGENTS.override.md
+        val wsDir = capturedEngine.workspaceDir.apply { mkdirs() }
+        File(wsDir, "AGENTS.md").writeText("legacy")
+        File(wsDir, "AGENTS.override.md").writeText("override")
+        capturedEngine.writeInstructions("")
+        assertFalse(File(wsDir, "AGENTS.md").exists())
+        assertFalse(File(wsDir, "AGENTS.override.md").exists())
+
+        // 3. Attachment fail-fast: missing local file rejects before dispatching
+        val missingAttachErr = runCatching {
+            capturedGateway.sendToBot("solo", "Check file", attachmentPaths = listOf("/nonexistent/missing.bin"))
+        }.exceptionOrNull()
+        assertNotNull(missingAttachErr)
+        assertTrue(runtime.dispatches.none { it.text.contains("Check file") })
+
+        // 4. Non-progress remote heartbeat does not reset lastProgressAt (still goes STALLED) + hard timeout aborts local runaway
+        val remoteRec = capturedGateway.sendToBot("bot:dev-mac:worker", "Long remote job")
+        val initialRemoteProgressAt = tracker.activeDispatchById(remoteRec.dispatchId)!!.lastProgressAt
+        nowMs += 4 * 60_000L
+        fakeRemote.emitProgress(
+            BotDispatchProgressEvent.StatusChanged(
+                botRef = remoteRec.botRef,
+                dispatchId = remoteRec.dispatchId,
+                status = BotDispatchStatus.RUNNING,
+                activeStepText = "heartbeat ping",
+                isProgress = false,
+            ),
+        )
+        runCurrent()
+        assertEquals(initialRemoteProgressAt, tracker.activeDispatchById(remoteRec.dispatchId)!!.lastProgressAt)
+        nowMs += 2 * 60_000L
+        advanceTimeBy(150L)
+        runCurrent()
+        assertEquals(BotDispatchStatus.STALLED, tracker.activeDispatchById(remoteRec.dispatchId)?.status)
+
+        val localRec = capturedGateway.sendToBot("solo", "Runaway local")
+        nowMs += 31 * 60_000L
+        advanceTimeBy(150L)
+        runCurrent()
+        assertNull("Expected hard timeout to abort and remove active local dispatch", tracker.activeDispatchById(localRec.dispatchId))
+        assertTrue(runtime.stoppedBots.any { it.first == "solo" })
     }
 }

@@ -10,6 +10,7 @@ import type {
   HostCustomModelDto,
   HostCustomProviderDto,
   HostDeviceFsRootsResponse,
+  HostDispatchedCardDto,
   HostDoctorReportDto,
   HostFsListResponse,
   HostFsReadResponse,
@@ -1131,6 +1132,17 @@ export class HostClient {
       method: "POST",
       body: JSON.stringify({}),
     });
+  }
+
+  forceTakeoverSuperHost(): Promise<import("./types").HostSuperHostResponseDto> {
+    return this.request("/api/v1/super/host/force-takeover", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  }
+
+  getSuperCard(cardId: string): Promise<HostDispatchedCardDto> {
+    return this.request(`/api/v1/super/cards/${encodeURIComponent(cardId)}`);
   }
 
   dismissSuperHostNotice(): Promise<HostHealthDto> {

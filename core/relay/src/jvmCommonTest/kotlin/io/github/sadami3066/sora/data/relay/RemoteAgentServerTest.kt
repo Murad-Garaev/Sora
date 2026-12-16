@@ -2227,4 +2227,108 @@ class RemoteAgentServerTest {
         assertEquals("route_error", sent.last().getValue("type").jsonPrimitive.content)
         assertEquals("not_found", sent.last().getValue("code").jsonPrimitive.content)
     }
+
+    @Test
+    fun peerOfflineOrRouteRejectedKeepsDispatchActiveAndQueuedAbortRecordsAbortedResult() = runTest {
+        val ws = temp.newFolder("disp-persist-ws")
+        val runtime = FakeAgentRuntime().apply {
+            val bot = createWorkspace("DispatchBot", ws.absolutePath)
+            registerBotSession(bot.id, "s-disp-1")
+            sessions = listOf(ConversationSummary("s-disp-1", "Dispatch", 10L, "/disp.jsonl", ws.absolutePath))
+        }
+        val sent = mutableListOf<JsonObject>()
+        val server = RemoteAgentServer(
+            host = runtime,
+            bots = { listOf(RelayBot("home", "Sora"), RelayBot(runtime.workspaces().last().id, "DispatchBot")) },
+            send = { sent.add(it); true },
+            scope = backgroundScope,
+        )
+        runCurrent()
+        val botId = runtime.workspaces().last().id
+
+        // 1. Live dispatch survives onPeerOffline and onRouteRejected with dispatchActive=true
+        server.handle(
+            RelayServerFrame.Route(
+                id = "disp-route-1",
+                from = "dev-2",
+                method = "bot.dispatch",
+                params = buildJsonObject {
+                    put("botId", botId)
+                    put("dispatchId", "disp-alive-1")
+                    put("text", "run long task")
+                },
+            ),
+        )
+        runCurrent()
+        assertTrue(
+            sent.any {
+                it["id"]?.jsonPrimitive?.content == "disp-route-1" &&
+                    it["type"]?.jsonPrimitive?.content == "route_ok"
+            },
+        )
+
+        server.onRouteRejected("disp-route-1")
+        server.onPeerOffline("dev-2")
+
+        sent.clear()
+        server.handle(
+            RelayServerFrame.Route(
+                id = "probe-alive-1",
+                from = "dev-3",
+                method = "bot.state",
+                params = buildJsonObject {
+                    put("botId", botId)
+                    put("dispatchId", "disp-alive-1")
+                },
+            ),
+        )
+        val stateAfterDetach = sent.last().getValue("result").jsonObject
+        assertEquals(true, stateAfterDetach.getValue("dispatchActive").jsonPrimitive.boolean)
+
+        // 2. Queued dispatch aborted with cancelQueuedDispatches=true records "aborted" in recentDispatchResults
+        runtime.dispatchQueuedResponse = true
+        server.handle(
+            RelayServerFrame.Route(
+                id = "disp-route-2",
+                from = "dev-3",
+                method = "bot.dispatch",
+                params = buildJsonObject {
+                    put("botId", botId)
+                    put("dispatchId", "disp-q-2")
+                    put("text", "queued task")
+                },
+            ),
+        )
+        runCurrent()
+        server.handle(
+            RelayServerFrame.Route(
+                id = "abort-q-2",
+                from = "dev-3",
+                method = "bot.abort",
+                params = buildJsonObject {
+                    put("botId", botId)
+                    put("sessionId", "s-disp-1")
+                    put("cancelQueuedDispatches", true)
+                },
+            ),
+        )
+        runCurrent()
+
+        sent.clear()
+        server.handle(
+            RelayServerFrame.Route(
+                id = "probe-q-2",
+                from = "dev-3",
+                method = "bot.state",
+                params = buildJsonObject {
+                    put("botId", botId)
+                    put("dispatchId", "disp-q-2")
+                },
+            ),
+        )
+        val stateAfterAbort = sent.last().getValue("result").jsonObject
+        assertEquals(false, stateAfterAbort.getValue("dispatchActive").jsonPrimitive.boolean)
+        val resultObj = stateAfterAbort["dispatchResult"]?.jsonObject
+        assertEquals("aborted", resultObj?.get("kind")?.jsonPrimitive?.content)
+    }
 }

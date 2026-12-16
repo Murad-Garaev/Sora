@@ -202,29 +202,32 @@ class GoalService(
 
     override suspend fun complete(sessionId: String): GoalView? = mutex.withLock {
         val goal = persisted[sessionId] ?: return@withLock null
-        completeLocked(sessionId, goal).let { (it as? GoalMutationResult.Ok)?.view }
+        completeLocked(sessionId, goal, null).let { (it as? GoalMutationResult.Ok)?.view }
     }
 
     suspend fun completeChecked(
         sessionId: String,
         expectedGoalId: String,
         expectedRevision: Int,
+        summary: String? = null,
     ): GoalMutationResult = mutex.withLock {
         val goal = verifyCasLocked(sessionId, expectedGoalId, expectedRevision)
             ?: return@withLock casErrorLocked(sessionId, expectedGoalId, expectedRevision)
-        completeLocked(sessionId, goal)
+        completeLocked(sessionId, goal, summary)
     }
 
-    private fun completeLocked(sessionId: String, goal: Goal): GoalMutationResult {
+    private fun completeLocked(sessionId: String, goal: Goal, summary: String? = null): GoalMutationResult {
         if (goal.phase == GoalPhase.COMPLETE) {
             return GoalMutationResult.Error("The goal is already complete.")
         }
         armedSessions -= sessionId
         consecutiveFailures.remove(sessionId)
         stallTrackers.remove(sessionId)
+        val cleanSummary = summary?.trim()?.takeIf { it.isNotEmpty() }
         val updated = goal.copy(
             phase = GoalPhase.COMPLETE,
             blockedReason = null,
+            completionSummary = cleanSummary,
             revision = goal.revision + 1,
             updatedAt = System.currentTimeMillis(),
         )
@@ -234,6 +237,7 @@ class GoalService(
                 sessionId = sessionId,
                 objective = updated.objective,
                 completed = true,
+                summary = updated.completionSummary,
             ),
         )
         return GoalMutationResult.Ok(view)
@@ -491,8 +495,7 @@ class GoalService(
         return buildString {
             appendLine("Objective: ${goal.objective}")
             val phaseLabel = if (goal.phase == GoalPhase.ACTIVE && !view.armed) "PAUSED" else goal.phase.name
-            val roundLabel = if (goal.maxRounds > 0) "${goal.roundsStarted}/${goal.maxRounds}" else "${goal.roundsStarted}"
-            appendLine("Phase: $phaseLabel | Rounds: $roundLabel | goalId: ${goal.id} | revision: ${goal.revision}")
+            appendLine("Phase: $phaseLabel | goalId: ${goal.id}")
             goal.blockedReason?.takeIf { it.isNotBlank() }?.let { appendLine("Blocked reason: $it") }
             if (goal.phase == GoalPhase.ACTIVE && view.armed) {
                 append("Call goal(action=complete) once the objective is genuinely achieved, or goal(action=blocked) with a concrete reason if an external blocker prevents progress.")
@@ -545,6 +548,7 @@ class GoalService(
                             put("roundsStarted", goal.roundsStarted)
                             put("maxRounds", goal.maxRounds)
                             goal.blockedReason?.let { put("blockedReason", it) }
+                            goal.completionSummary?.let { put("completionSummary", it) }
                             put("createdAt", goal.createdAt)
                             put("updatedAt", goal.updatedAt)
                         },
@@ -588,6 +592,7 @@ class GoalService(
                 roundsStarted = (obj["roundsStarted"] as? JsonPrimitive)?.intOrNull ?: 0,
                 maxRounds = normalizeMaxRounds((obj["maxRounds"] as? JsonPrimitive)?.intOrNull),
                 blockedReason = (obj["blockedReason"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
+                completionSummary = (obj["completionSummary"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
                 createdAt = (obj["createdAt"] as? JsonPrimitive)?.longOrNull ?: 0L,
                 updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0L,
             )

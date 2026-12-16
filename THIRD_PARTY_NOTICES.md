@@ -88,13 +88,13 @@ For at least three years from the date this APK was first distributed, any third
 
 ## 2. Code Libraries Compiled into the APK
 
-### 2.1 sora-sdk SDK 0.7.1 (Sora-KotlinSDK)
+### 2.1 sora-sdk SDK 0.7.2 (Sora-KotlinSDK)
 
-- Artifacts: `io.github.sadami3066.sora.sdk:pi-coding-agent-android:0.7.1`, `pi-ai-android`, `pi-agent-android`, `pi-mcp-android` (published to Sora-Maven)
+- Artifacts: `io.github.sadami3066.sora.sdk:pi-coding-agent-android:0.7.2`, `pi-ai-android`, `pi-agent-android`, `pi-mcp-android` (published to Sora-Maven)
 - Copyright lines: `Copyright (c) 2026 pi2kotlin contributors`, `Copyright (c) 2025 Mario Zechner and pi contributors`
 - License: MIT
-- Source: <https://github.com/Sadami3066/Sora-KotlinSDK> tag `v0.7.1` (`LICENSE`)
-- Declared in this repository: `gradle/libs.versions.toml` (`pi = "0.7.1"`; dependency coordinates in `[libraries]` in the same file)
+- Source: <https://github.com/Sadami3066/Sora-KotlinSDK> tag `v0.7.2` (`LICENSE`)
+- Declared in this repository: `gradle/libs.versions.toml` (`pi = "0.7.2"`; dependency coordinates in `[libraries]` in the same file)
 - Full license text: `licenses/pi2kotlin-MIT.txt`
 - Note: the upstream AAR/POM carries no LICENSE/NOTICE metadata; this entry provides the copyright and license notices required when distributing the binary.
 
@@ -166,7 +166,17 @@ For at least three years from the date this APK was first distributed, any third
 - Use: on-device barcode recognition for camera scanning; runs offline and does not depend on Google Play services
 - Declared in this repository: `gradle/libs.versions.toml` (`mlkit-barcode = "17.3.0"`)
 
-### 2.6 Build and Test Only, Not Distributed with the APK
+### 2.6 RE2/J
+
+- Artifact: `com.google.re2j:re2j:1.9` (Maven Central; linear-time regular expressions for Java)
+- Copyright: `The RE2/J Contributors`
+- License: Go License (BSD-3-Clause; <https://golang.org/LICENSE>)
+- Source: <https://github.com/google/re2j>
+- Use: linear-time regex matching in the runtime `grep` tool
+- Declared in this repository: `gradle/libs.versions.toml` (`re2j = "1.9"`)
+- Full license text: `licenses/BSD-3-Clause.txt`
+
+### 2.7 Build and Test Only, Not Distributed with the APK
 
 Android Gradle Plugin 9.4.1, the Kotlin compiler, JUnit 4.13.2, commons-compress 1.28.0, androidx.test.runner 1.7.0, androidx.test.ext:junit 1.3.0, and the Android SDK/build-tools. They are used on build machines or in test APKs, are not part of what this APK distributes, and are outside the scope of this notice.
 
@@ -294,3 +304,4 @@ Note: `licenses/PRoot-GPL-2.0.txt` is the upstream PRoot COPYING (the full GPL-2
 - 2026-11-05: Added two OFL-1.1 fonts, Open Runde (Regular/Medium/Semibold, static OTF) and Fredoka (`wght`/`wdth` variable TTF), with copyright lines, upstream sources and commits, file sha256 values, and full license texts; made Open Runde the default font.
 - 2026-11-09: Upgraded sora-sdk SDK to 0.6.2 (JitPack coordinate `com.github.Sadami3066.Sora-KotlinSDK`), updating artifacts, source commits, and version declarations.
 - 2026-11-11: Upgraded sora-sdk SDK to 0.6.3 (tag `v0.6.3`, commit `df388d6d737ee079303e4e4acb5776d9ee62746f`), updating artifact coordinates and version declarations.
+- 2026-12-16: Upgraded sora-sdk SDK to 0.7.2 (tag `v0.7.2`, commit `cb088b8a5ee1cb25f173a71539e4ece5bcaa8395`) and added RE2/J 1.9 (`com.google.re2j:re2j:1.9`).

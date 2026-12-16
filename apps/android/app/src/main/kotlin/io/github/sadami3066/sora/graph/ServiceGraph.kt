@@ -59,6 +59,7 @@ internal class ServiceGraph(private val deps: ServiceGraphDeps) {
                 override fun notifyInstallFinished(label: String, success: Boolean, error: String?) =
                     notificationCenter.notifyInstallFinished(label, success, error)
             },
+            routeSelector = deps.downloadRouteSelector,
         )
     }
 

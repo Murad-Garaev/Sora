@@ -469,4 +469,87 @@ class MemoryStorageV3Test {
             store.close()
         }
     }
+
+    @Test
+    fun rejectsOversizedPatchEnforcesProposalCooldownAndBumpsContextInvalidationsOnMutation() = runBlocking {
+        val store = MemoryStore(rootDir, clock = { nowMs })
+        try {
+            store.ensure()
+            val v0 = store.contextInvalidations.value
+            val profile = store.getBlockBySlug("self_profile")!!
+            store.updateBlock(
+                id = profile.id,
+                content = "Short baseline",
+                actor = MemoryMutationActor.USER,
+            )
+            val v1 = store.contextInvalidations.value
+            assertTrue("Expected contextInvalidations to advance after updateBlock", v1 > v0)
+
+            val receipt = store.applyAgentCommitBatch(
+                runId = "run-oversize",
+                actor = MemoryMutationActor.MEMORY_AGENT_HOT,
+                batch = MemoryAgentCommitBatch(
+                    patchBlocks = listOf(
+                        BlockPatchOp(
+                            slug = "self_profile",
+                            fullContent = "X".repeat(profile.maxChars + 1),
+                            userSummary = "oversized overwrite",
+                        ),
+                    ),
+                ),
+            )
+            assertTrue(receipt.blockedByGuard.any { it.contains("exceeding max_chars") })
+            assertEquals("Short baseline", store.getBlockBySlug("self_profile")!!.content)
+
+            val p = store.createProposal(
+                slug = "cooldown_theme",
+                title = "Cooldown Theme",
+                purpose = "Test cooldown",
+                domain = MemoryDomains.LIFE,
+                sensitivity = MemorySensitivity.NORMAL,
+                seedContent = "seed",
+                supportingEventIds = listOf("e1", "e2", "e3", "e4", "e5"),
+                reason = "5 events",
+            )!!
+            assertTrue(store.dismissProposal(p.id))
+
+            nowMs += 5L * 86_400_000L
+            assertNull(
+                store.createProposal(
+                    slug = "cooldown_theme",
+                    title = "Cooldown Theme",
+                    purpose = "Test cooldown",
+                    domain = MemoryDomains.LIFE,
+                    sensitivity = MemorySensitivity.NORMAL,
+                    seedContent = "seed",
+                    supportingEventIds = listOf("e1", "e2", "e3", "e4", "e5"),
+                    reason = "retry within cooldown",
+                ),
+            )
+
+            nowMs += 30L * 86_400_000L
+            val afterCooldown = store.createProposal(
+                slug = "cooldown_theme",
+                title = "Cooldown Theme",
+                purpose = "Test cooldown",
+                domain = MemoryDomains.LIFE,
+                sensitivity = MemorySensitivity.NORMAL,
+                seedContent = "seed after cooldown",
+                supportingEventIds = listOf("e1", "e2", "e3", "e4", "e5"),
+                reason = "retry after 30d cooldown",
+            )
+            assertNotNull(afterCooldown)
+
+            store.saveEvent(
+                MemoryEventDraft(
+                    eventKind = MemoryEventKind.PREFERENCE,
+                    content = "Prefers matcha",
+                    epistemicTier = MemoryEpistemicTier.USER_EXPLICIT,
+                ),
+            )
+            assertTrue(store.contextInvalidations.value > v1)
+        } finally {
+            store.close()
+        }
+    }
 }

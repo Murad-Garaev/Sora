@@ -282,6 +282,9 @@ class GoalServiceTest {
         val anchor = service.formatActiveGoalAnchor("session-1")
         assertNotNull(anchor)
         assertTrue(anchor!!.contains("Diagnose issue"))
+        assertTrue(anchor.contains("Phase: ACTIVE | goalId:"))
+        assertFalse(anchor.contains("Rounds:"))
+        assertFalse(anchor.contains("revision:"))
 
         val r1 = service.nextRound("session-1", TurnSource.GOAL, succeeded = true, retryableFailure = false, hadToolCalls = false, responseDigest = "still thinking")!!
         assertFalse(r1.prompt.contains("Notice: the last 2 rounds"))

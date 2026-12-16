@@ -3,6 +3,7 @@ package io.github.sadami3066.sora.market
 import android.content.Context
 import android.util.Log
 import io.github.sadami3066.sora.sdk.mcp.config.McpServerConfig
+import io.github.sadami3066.sora.data.DownloadRouteSelector
 import io.github.sadami3066.sora.data.SkillArchiveResult
 import io.github.sadami3066.sora.data.SkillRepository
 import io.github.sadami3066.sora.plugin.manager.PluginManagerFacade
@@ -45,6 +46,7 @@ class MarketRepositoryImpl(
     private val http: OkHttpClient = defaultHttpClient(),
     private val hostApiLevel: Int = PLUGIN_API_LEVEL,
     private val hostVersion: String? = io.github.sadami3066.sora.BuildConfig.VERSION_NAME,
+    private val routeSelector: DownloadRouteSelector? = null,
 ) : MarketRepository {
     private val filesDir = File(context.filesDir, MarketDefaults.MARKET_DIR)
     private val registryFile = File(filesDir, "registry.json")
@@ -265,46 +267,74 @@ class MarketRepositoryImpl(
         )
     }
 
-    private fun download(artifact: MarketArtifact, kind: String, maxBytes: Long): File {
+    private suspend fun download(artifact: MarketArtifact, kind: String, maxBytes: Long): File {
         downloadDir.mkdirs()
         val target = File(downloadDir, "$kind-${artifact.sha256.take(16)}.bin")
-        val digest = MessageDigest.getInstance("SHA-256")
-        val request = Request.Builder().url(artifact.url).get().build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("download failed (${response.code})")
-            val body = response.body
-            if (body.contentLength() > maxBytes) error("file exceeds size limit")
-            target.outputStream().use { output ->
-                body.byteStream().use { input ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var total = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        total += read
-                        if (total > maxBytes) error("file exceeds size limit")
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
+        val urls = routeSelector?.selectUrlsFor(artifact.url) ?: listOf(artifact.url)
+        var lastError: Throwable? = null
+        for (candidateUrl in urls) {
+            try {
+                target.delete()
+                val digest = MessageDigest.getInstance("SHA-256")
+                val request = Request.Builder().url(candidateUrl).get().build()
+                http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("download failed (${response.code})")
+                    val body = response.body
+                    if (body.contentLength() > maxBytes) error("file exceeds size limit")
+                    target.outputStream().use { output ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                total += read
+                                if (total > maxBytes) error("file exceeds size limit")
+                                digest.update(buffer, 0, read)
+                                output.write(buffer, 0, read)
+                            }
+                        }
                     }
                 }
+                val sha = digest.digest().toHex()
+                if (!sha.equals(artifact.sha256, ignoreCase = true)) {
+                    target.delete()
+                    error("file checksum mismatch")
+                }
+                if (target.length() != artifact.size) {
+                    target.delete()
+                    error("file size mismatch")
+                }
+                return target
+            } catch (cancel: CancellationException) {
+                target.delete()
+                throw cancel
+            } catch (error: Throwable) {
+                target.delete()
+                lastError = error
             }
         }
-        val sha = digest.digest().toHex()
-        if (!sha.equals(artifact.sha256, ignoreCase = true)) {
-            target.delete()
-            error("file checksum mismatch")
-        }
-        if (target.length() != artifact.size) {
-            target.delete()
-            error("file size mismatch")
-        }
-        return target
+        throw (lastError ?: IllegalStateException("download failed"))
     }
 
-    private fun fetchRemote(): FetchedRegistry {
-        val registryBytes = fetchBytes(MarketDefaults.REGISTRY_URL, MarketDefaults.MAX_REGISTRY_BYTES)
-        val signatureBytes = fetchBytes(MarketDefaults.REGISTRY_URL + MarketDefaults.SIGNATURE_SUFFIX, 4096)
-        return verifyAndParse(registryBytes, signatureBytes)
+    private suspend fun fetchRemote(): FetchedRegistry {
+        val baseUrls = routeSelector?.selectMarketBaseUrls() ?: listOf(MarketDefaults.PAGE_BASE_URL)
+        val suffix = MarketDefaults.REGISTRY_URL.removePrefix(MarketDefaults.PAGE_BASE_URL)
+        var lastError: Throwable? = null
+        for (base in baseUrls) {
+            try {
+                val normalized = if (base.endsWith('/')) base else "$base/"
+                val url = normalized + suffix
+                val registryBytes = fetchBytes(url, MarketDefaults.MAX_REGISTRY_BYTES)
+                val signatureBytes = fetchBytes(url + MarketDefaults.SIGNATURE_SUFFIX, 4096)
+                return verifyAndParse(registryBytes, signatureBytes)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
+                lastError = error
+            }
+        }
+        throw (lastError ?: IllegalStateException("market registry unavailable"))
     }
 
     private fun fetchSeed(): MarketRegistry {

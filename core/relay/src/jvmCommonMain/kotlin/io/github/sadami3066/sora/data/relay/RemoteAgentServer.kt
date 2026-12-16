@@ -93,6 +93,7 @@ data class RemoteCapabilitiesInventory(
     val browserToolsSupported: Boolean = false,
     val browserToolsReady: Boolean = false,
     val availableBaseTools: List<io.github.sadami3066.sora.runtime.BaseToolDescriptor> = emptyList(),
+    val systemShell: String? = null,
 )
 
 class RemoteAgentServer(
@@ -214,7 +215,13 @@ class RemoteAgentServer(
     fun onPeerOffline(deviceId: String) {
         if (deviceId.isBlank()) return
         botWatchers.entries.removeIf { it.value.deviceId == deviceId }
-        activeDispatchStreams.entries.removeIf { it.value.deviceId == deviceId }
+        for (stream in activeDispatchStreams.values) {
+            synchronized(stream.lock) {
+                if (stream.deviceId == deviceId) {
+                    stream.routeId = null
+                }
+            }
+        }
         for (feed in feeds.values) {
             synchronized(feed) {
                 feed.routeIds.entries.removeIf { it.value == deviceId }
@@ -226,7 +233,13 @@ class RemoteAgentServer(
     fun onRouteRejected(routeId: String) {
         if (routeId.isBlank()) return
         botWatchers.remove(routeId)
-        activeDispatchStreams.entries.removeIf { it.value.routeId == routeId }
+        for (stream in activeDispatchStreams.values) {
+            synchronized(stream.lock) {
+                if (stream.routeId == routeId) {
+                    stream.routeId = null
+                }
+            }
+        }
         for (feed in feeds.values) {
             synchronized(feed) {
                 feed.routeIds.remove(routeId)
@@ -969,17 +982,25 @@ class RemoteAgentServer(
                     list
                 }
                 for (qId in queuedIds) {
+                    val abortedPayload = buildJsonObject {
+                        put("status", RunStatus.STOPPED.name)
+                        put("summary", "Queued dispatch cancelled")
+                        put("artifacts", buildJsonArray {})
+                        put("cards", buildJsonArray {})
+                        put("timestamp", System.currentTimeMillis())
+                    }
+                    synchronized(recentDispatchResultsLock) {
+                        recentDispatchResults[qId] = buildJsonObject {
+                            put("dispatchId", qId)
+                            put("kind", "aborted")
+                            put("payload", abortedPayload)
+                        }
+                    }
                     activeDispatchStreams.remove(qId)?.let { stream ->
                         settleDispatchStream(
                             stream,
                             kind = "aborted",
-                            payload = buildJsonObject {
-                                put("status", RunStatus.STOPPED.name)
-                                put("summary", "Queued dispatch cancelled")
-                                put("artifacts", buildJsonArray {})
-                                put("cards", buildJsonArray {})
-                                put("timestamp", System.currentTimeMillis())
-                            },
+                            payload = abortedPayload,
                         )
                     }
                 }
@@ -1072,7 +1093,13 @@ class RemoteAgentServer(
         val dispatchResult = dispatchId?.let { id ->
             synchronized(recentDispatchResultsLock) { recentDispatchResults[id] }
         }
-        val dispatchActive = dispatchId != null && activeDispatchStreams.containsKey(dispatchId)
+        val dispatchActive = dispatchId != null && (
+            activeDispatchStreams.containsKey(dispatchId) ||
+                synchronized(dispatchQueueLock) {
+                    activeSessionDispatch.containsValue(dispatchId) ||
+                        queuedDispatchesBySession.values.any { dispatchId in it }
+                }
+            )
         respondOk(
             frame.id,
             buildJsonObject {
@@ -3547,8 +3574,9 @@ class RemoteAgentServer(
     ) {
         synchronized(stream.lock) {
             if (stream.settled) return
+            val targetRouteId = stream.routeId ?: return
             val seq = stream.seq.getAndIncrement()
-            send(RelayFrames.routeEvent(stream.routeId, seq, RelayFrames.dispatchEvent(stream.dispatchId, kind, payload)))
+            send(RelayFrames.routeEvent(targetRouteId, seq, RelayFrames.dispatchEvent(stream.dispatchId, kind, payload)))
         }
     }
 
@@ -3560,10 +3588,11 @@ class RemoteAgentServer(
         synchronized(stream.lock) {
             if (stream.settled) return
             stream.settled = true
+            val targetRouteId = stream.routeId ?: return
             val seq1 = stream.seq.getAndIncrement()
-            send(RelayFrames.routeEvent(stream.routeId, seq1, RelayFrames.dispatchEvent(stream.dispatchId, kind, payload)))
+            send(RelayFrames.routeEvent(targetRouteId, seq1, RelayFrames.dispatchEvent(stream.dispatchId, kind, payload)))
             val seq2 = stream.seq.getAndIncrement()
-            send(RelayFrames.routeEvent(stream.routeId, seq2, buildJsonObject { put("type", "agent_settled") }))
+            send(RelayFrames.routeEvent(targetRouteId, seq2, buildJsonObject { put("type", "agent_settled") }))
         }
     }
 
@@ -4005,7 +4034,7 @@ class RemoteAgentServer(
         val dispatchId: String,
         val botId: String,
         val sessionId: String,
-        val routeId: String,
+        @Volatile var routeId: String?,
         val deviceId: String,
         val seq: AtomicLong = AtomicLong(0L),
         @Volatile var settled: Boolean = false,
@@ -4048,7 +4077,7 @@ class RemoteAgentServer(
         private const val HOME_BOT_ID = "home"
         private const val MAX_BUFFERED_EVENTS = 4_000
         private const val MAX_RETAINED_FINISHED_FEEDS = 16
-        private const val MAX_RECENT_DISPATCH_RESULTS = 32
+        private const val MAX_RECENT_DISPATCH_RESULTS = 256
         private const val MAX_IDEMPOTENCY_ENTRIES = 256
         private const val IDEMPOTENCY_TTL_MS = 10 * 60 * 1000L
         private const val DEFAULT_FILE_LIST_LIMIT = 500

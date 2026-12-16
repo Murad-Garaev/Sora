@@ -11,6 +11,7 @@ import io.github.sadami3066.sora.data.AppPreferences
 import io.github.sadami3066.sora.data.appHomeDirectory
 import io.github.sadami3066.sora.data.BundledSkills
 import io.github.sadami3066.sora.data.CustomProviderStore
+import io.github.sadami3066.sora.data.DownloadRouteSelector
 import io.github.sadami3066.sora.data.toProviderConfig
 import io.github.sadami3066.sora.data.FileAttachmentStore
 import io.github.sadami3066.sora.data.HostFiles
@@ -94,6 +95,7 @@ internal class DataGraph(private val deps: DataGraphDeps) {
             .readTimeout(90, TimeUnit.SECONDS)
             .build(),
     )
+    val downloadRouteSelector = DownloadRouteSelector.shared()
     val credentials = SdkCredentialStore(apiKeyStore, oauthCredentialStore, deps.scope)
     val customProviderStore = CustomProviderStore(File(agentDir, "models.json"))
     val providerCatalog = ProviderCatalog(

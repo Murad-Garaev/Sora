@@ -65,6 +65,7 @@ internal fun CodingTool.withReadBeforeEditGuard(
         promptSnippet = original.promptSnippet,
         promptGuidelines = original.promptGuidelines.orEmpty() + extraGuidelines,
         prepareArguments = original.prepareArguments,
+        executionMode = original.executionMode,
         execute = { id, args, signal, update ->
             val rawPath = (args["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
             val resolved = rawPath?.takeIf { it.isNotEmpty() }?.let { resolveRegularFileTarget(fs, it) }

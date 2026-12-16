@@ -7,11 +7,14 @@ import io.github.sadami3066.sora.data.relay.RouteImagePart
 import io.github.sadami3066.sora.data.relay.SuperWireCodec
 import io.github.sadami3066.sora.runtime.AssistantMessage
 import io.github.sadami3066.sora.runtime.AssistantRole
+import io.github.sadami3066.sora.runtime.AssistantStep
+import io.github.sadami3066.sora.runtime.AtomicFileIo
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.BotDispatchProgressEvent
 import io.github.sadami3066.sora.runtime.BotDispatchRecord
 import io.github.sadami3066.sora.runtime.BotInspectResult
 import io.github.sadami3066.sora.runtime.DispatchedCardRef
+import io.github.sadami3066.sora.runtime.HistoryMapper
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.MessageStatus
 import io.github.sadami3066.sora.runtime.PendingQuestion
@@ -28,8 +31,11 @@ import io.github.sadami3066.sora.runtime.SuperThreadState
 import io.github.sadami3066.sora.runtime.SuperTimerItem
 import io.github.sadami3066.sora.runtime.SuperTimerSaveRequest
 import io.github.sadami3066.sora.runtime.ThinkingLevel
+import io.github.sadami3066.sora.runtime.ToolActivityStatus
+import io.github.sadami3066.sora.runtime.invocationKey
 import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.superagent.SuperThreadEngine
+import io.github.sadami3066.sora.sdk.coding.session.SessionManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -67,6 +73,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okio.FileSystem
+import okio.Path.Companion.toPath
 
 class RemoteSuperClient(
     private val transport: RemoteAgentTransport,
@@ -220,7 +228,7 @@ class RemoteSuperClient(
         }
     }
 
-    fun applyOfflineSnapshotFallback(snapshot: SuperHostSnapshotData, updatedAt: Long) {
+    suspend fun applyOfflineSnapshotFallback(snapshot: SuperHostSnapshotData, updatedAt: Long) {
         val currentSynced = _lastSyncedAt.value ?: 0L
         if (_threadState.value.messages.isNotEmpty() && currentSynced >= updatedAt) return
         val messages = parseReadOnlyJsonl(snapshot.router.sessionJsonl)
@@ -241,6 +249,9 @@ class RemoteSuperClient(
         }
         if (snapshot.blueprints.isNotEmpty()) {
             _blueprints.value = snapshot.blueprints
+        }
+        snapshot.cards.forEach { card ->
+            cardCache[card.cardId] = card
         }
         _lastSyncedAt.value = updatedAt.takeIf { it > 0L } ?: snapshot.exportedAt
         scheduleDiskCachePersist()
@@ -615,6 +626,8 @@ class RemoteSuperClient(
 
     override fun cardById(cardId: String): DispatchedCardRef? = cardCache[cardId]
 
+    override fun allCards(): List<DispatchedCardRef> = cardCache.values.sortedBy { it.createdAt }
+
     override fun dismissError() {
         _threadState.update { it.copy(error = null) }
     }
@@ -681,6 +694,13 @@ class RemoteSuperClient(
                 _blueprints.value = list
                 scheduleDiskCachePersist()
             }
+            "cards" -> {
+                val cards = (payload["cards"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeCardRef) }
+                    .orEmpty()
+                cards.forEach { card -> cardCache[card.cardId] = card }
+                scheduleDiskCachePersist()
+            }
             "host_demoted" -> {
                 mainSubscribeRouteId = null
                 onHostConflict()
@@ -703,6 +723,10 @@ class RemoteSuperClient(
         }
         (result["blueprints"] as? JsonArray)?.let { arr ->
             _blueprints.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBlueprint) }
+        }
+        (result["cards"] as? JsonArray)?.let { arr ->
+            arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeCardRef) }
+                .forEach { card -> cardCache[card.cardId] = card }
         }
         _lastSyncedAt.value = System.currentTimeMillis()
         scheduleDiskCachePersist()
@@ -732,6 +756,42 @@ class RemoteSuperClient(
                     text = next.streamingText.substring(prev.streamingText.length),
                 ),
             )
+        }
+        val prevTools = prev.streamingSteps.filterIsInstance<AssistantStep.Tool>()
+            .associateBy { it.trace.invocationKey }
+        val nextTools = next.streamingSteps.filterIsInstance<AssistantStep.Tool>()
+        for (step in nextTools) {
+            val trace = step.trace
+            val key = trace.invocationKey
+            val prevTrace = prevTools[key]?.trace
+            if (prevTrace == null) {
+                _superThreadEvents.tryEmit(
+                    RuntimeEvent.ToolStarted(
+                        runId = runId,
+                        callId = key,
+                        name = trace.name,
+                        arguments = trace.arguments,
+                        startedAt = trace.startedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        rawArguments = trace.rawArguments,
+                    ),
+                )
+            }
+            if ((trace.status == ToolActivityStatus.DONE || trace.status == ToolActivityStatus.FAILED) &&
+                (prevTrace == null || prevTrace.status == ToolActivityStatus.RUNNING)
+            ) {
+                _superThreadEvents.tryEmit(
+                    RuntimeEvent.ToolFinished(
+                        runId = runId,
+                        callId = key,
+                        name = trace.name,
+                        result = trace.output.orEmpty(),
+                        isError = trace.status == ToolActivityStatus.FAILED,
+                        durationMs = trace.durationMs,
+                        payload = trace.resultPayload,
+                        details = trace.resultDetails,
+                    ),
+                )
+            }
         }
         if (prev.busy && !next.busy) {
             val err = next.error?.takeIf { it.isNotBlank() }
@@ -767,6 +827,10 @@ class RemoteSuperClient(
                     (obj["blueprints"] as? JsonArray)?.let { arr ->
                         _blueprints.value = arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeBlueprint) }
                     }
+                    (obj["cards"] as? JsonArray)?.let { arr ->
+                        arr.mapNotNull { (it as? JsonObject)?.let(SuperWireCodec::decodeCardRef) }
+                            .forEach { card -> cardCache[card.cardId] = card }
+                    }
                     _lastSyncedAt.value = (obj["savedAt"] as? JsonPrimitive)?.longOrNull
                 }
             }.onFailure { err ->
@@ -782,6 +846,7 @@ class RemoteSuperClient(
             cacheSaveMutex.withLock {
                 runCatching {
                     cacheDir.mkdirs()
+                    val cardsSnapshot = allCards()
                     val payload = buildJsonObject {
                         put("savedAt", _lastSyncedAt.value ?: System.currentTimeMillis())
                         put("threadState", SuperWireCodec.encodeThreadState(_threadState.value))
@@ -790,6 +855,9 @@ class RemoteSuperClient(
                             buildJsonArray { _activeDispatches.value.forEach { add(SuperWireCodec.encodeBotDispatchRecord(it)) } },
                         )
                         put("blueprints", buildJsonArray { _blueprints.value.forEach { add(SuperWireCodec.encodeBlueprint(it)) } })
+                        if (cardsSnapshot.isNotEmpty()) {
+                            put("cards", buildJsonArray { cardsSnapshot.forEach { add(SuperWireCodec.encodeCardRef(it)) } })
+                        }
                     }
                     val tmp = File(cacheDir, "remote_cache.json.tmp")
                     tmp.writeText(payload.toString(), Charsets.UTF_8)
@@ -802,8 +870,33 @@ class RemoteSuperClient(
         }
     }
 
-    private fun parseReadOnlyJsonl(jsonl: String): List<AssistantMessage> {
+    private suspend fun parseReadOnlyJsonl(jsonl: String): List<AssistantMessage> {
         if (jsonl.isBlank()) return emptyList()
+        val mapped = withContext(Dispatchers.IO) {
+            try {
+                cacheDir.mkdirs()
+                val tmp = File(cacheDir, "readonly_snapshot_${System.nanoTime()}.jsonl")
+                try {
+                    AtomicFileIo.writeTextAtomicallySync(tmp, jsonl)
+                    val manager = SessionManager.open(tmp.absolutePath.toPath(), FileSystem.SYSTEM)
+                    try {
+                        val entries = manager.getBranch()
+                        HistoryMapper.mapEntries(entries, settleUnfinishedTools = true)
+                    } finally {
+                        runCatching { manager.close() }
+                    }
+                } finally {
+                    runCatching { tmp.delete() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (!mapped.isNullOrEmpty()) {
+            return SuperThreadEngine.sanitizeHistory(mapped)
+        }
         val out = mutableListOf<AssistantMessage>()
         var nextId = 1L
         for (line in jsonl.lineSequence()) {

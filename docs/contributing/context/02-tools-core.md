@@ -61,19 +61,20 @@ Read the contents of a file. Supports text files and images (jpg, png, gif, webp
 
 ### `bash`
 
-- 位置：`core/runtime/src/jvmCommonMain/kotlin/io/github/sadami3066/sora/runtime/SoraBashTool.kt:45`
-- 这是宿主对 SDK bash 的替换；SDK 原版 `BashTool.kt:46` 当前不生效。
+- 位置：`core/runtime/src/jvmCommonMain/kotlin/io/github/sadami3066/sora/runtime/SoraBashTool.kt`
+- 这是宿主对 SDK bash 的替换；SDK 原版 `BashTool.kt` 当前不生效。Android 在 `!bashAvailable` 时不注册 `bash`。
+- schema 必填顺序：`required = ["description", "command"]`；支持 `promoteOnTimeout`（默认 `true`，超时不杀进程，自动转后台 `job`）。
 - description：
 
 ```text
-Execute a command in the Linux shell for the current working directory. Returns merged stdout and stderr, ending with the exit code as [exit: N]. The active shell mode, user, and path layout are described in the system prompt environment section. Output is truncated to the last 2000 lines or 50KB (whichever is hit first). Oversized output is saved to a complete log when available. Cancellation stops execution and is not retried. Optionally provide a timeout in seconds.
+Execute a command in the Linux shell for the current working directory (or an explicit workdir). Returns merged stdout and stderr, ending with the exit code as [exit: N]. The active shell mode, user, and path layout are described in the system prompt environment section. Output is truncated to the last 2000 lines or 50KB (whichever is hit first). Oversized output is saved to a complete log when available. Cancellation stops execution and is not retried. Optionally provide a timeout in seconds. Pass run_in_background=true for long-running builds, servers, or downloads; it returns a jobId and logPath you can monitor or cancel via the job tool.
 ```
 
 - guidelines：
 
 ```text
 Check the [exit: N] marker on every bash result; investigate failures before moving on.
-bash runs the session Linux shell; read the system prompt environment section for its current mode and path layout.
+Always provide a short plain-language description argument when running bash so the user sees what is happening.
 ```
 
 ### `edit`
@@ -109,8 +110,8 @@ Write content to a file. Creates the file if it doesn't exist, overwrites if it 
 
 ### `system_shell`
 
-- 位置：`core/runtime/src/jvmCommonMain/kotlin/io/github/sadami3066/sora/runtime/SystemShellTool.kt:33`
-- description：
+- 位置：`core/runtime/src/jvmCommonMain/kotlin/io/github/sadami3066/sora/runtime/SystemShellTool.kt`
+- 属于核心锁定工具（`BaseToolTier.CORE_LOCKED`），不提供独立开关，与 `screenTools` 权限解耦；仅由 Android 宿主访问权限（`ADB` / `Root`）决定注册与可用状态（本地普通模式不注册）。
 
 ```text
 Run a command in the Android system shell and return the exit code with merged stdout and stderr. Use it for Android system operations such as pm, cmd, settings, dumpsys, am and getprop; use bash for ordinary Linux work. The tool fails while the active access tier has no system shell (local access).
@@ -124,8 +125,8 @@ System shell output may already be truncated upstream; never claim a complete lo
 
 ### `ls` / `grep` / `find`
 
-- 位置：`Sora-KotlinSDK/.../tools/LsTool.kt:27`、`GrepTool.kt:63`、`FindTool.kt:36`
-- **当前未生效**：`PiSessionEngine.buildTools` 显式跳过 `"ls", "grep", "find"`（`PiSessionEngine.kt:288`）。
+- 位置：`core/runtime/src/jvmCommonMain/kotlin/io/github/sadami3066/sora/runtime/LocalQueryTools.kt`（启用 `enableReadOnlyQueryTools` 时使用宿主 RE2J 版 `soraLsTool` / `soraGrepTool` / `soraFindTool` 替换 SDK 默认实现，均采用 `ToolExecutionMode.Parallel`、`readBoundedLine` 64KB 单行上限、`grep` 15 秒扫描超时与结构化诊断计数）。
+- 全局输出与循环守卫：`ToolOutputSpillGuard`（超 50KB 自动落盘到 `cache/tool-outputs/` 并返回日志路径）与 `RepeatToolGuard`（连续同参在第 3、5 次注入提示，第 8 次阻断）。
 
 ## 交付与提问
 

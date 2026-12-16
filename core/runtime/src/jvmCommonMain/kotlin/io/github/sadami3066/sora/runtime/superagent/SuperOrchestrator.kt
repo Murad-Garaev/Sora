@@ -14,6 +14,7 @@ import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.NewTimer
 import io.github.sadami3066.sora.runtime.PendingQuestion
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.QuestionCenter
@@ -93,6 +94,7 @@ class SuperOrchestrator(
     private val configuredProviderIdsProvider: (() -> Set<String>)? = null,
     private val selfDeviceIdProvider: () -> String = { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID },
     private val groupReminderDelivery: (suspend (groupId: String, targetMemberBotRefs: List<String>, text: String, reminderName: String?) -> Boolean)? = null,
+    private val groupGateway: GroupSuperGateway? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     threadEngineFactory: (
         gateway: BotOrchestrationGateway,
@@ -166,6 +168,9 @@ class SuperOrchestrator(
     private val _stateDirty = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     val stateDirty: SharedFlow<Unit> = _stateDirty.asSharedFlow()
 
+    private val _cardsUpdated = MutableSharedFlow<List<DispatchedCardRef>>(extraBufferCapacity = 32)
+    val cardsUpdated: SharedFlow<List<DispatchedCardRef>> = _cardsUpdated.asSharedFlow()
+
     private val hostActive = AtomicBoolean(true)
     @Volatile
     private var pausedTimerIdsForHandover: List<String> = emptyList()
@@ -181,6 +186,7 @@ class SuperOrchestrator(
     private val questionStartedAt = ConcurrentHashMap<String, Long>()
     private val escalatedQuestionIds = ConcurrentHashMap.newKeySet<String>()
     private val lastDeltaProgressUpdateMs = ConcurrentHashMap<String, Long>()
+    private val lastStalledReprobeMs = ConcurrentHashMap<String, Long>()
 
     override fun bindTimerHandler() {
         registerTimerHandler()
@@ -318,6 +324,11 @@ class SuperOrchestrator(
         val parsed = SuperRuntime.parseAnyBotRef(canonical, selfId)
         if (parsed != null && parsed.first == selfId) {
             runCatching { runtimeHost.updateWorkspaceSuperEnabled(parsed.second, enabled) }
+        } else if (parsed != null) {
+            val bp = _blueprints.value.firstOrNull { it.ref.equals(canonical, ignoreCase = true) }
+            if (bp != null && bp.online) {
+                runCatching { remoteDispatchGateway?.setBotEnabledInSuper(bp, enabled) }
+            }
         }
         rebuildBlueprints()
         emitDirtyIfActive()
@@ -543,6 +554,10 @@ class SuperOrchestrator(
         }
         dispatchTracker.replaceWhitelist(mappedWhitelist)
         dispatchTracker.clearAllDispatches()
+        dispatchTracker.putCards(snapshot.cards)
+        if (snapshot.cards.isNotEmpty()) {
+            _cardsUpdated.tryEmit(dispatchTracker.allCards())
+        }
 
         runCatching {
             settingsUpdater?.invoke(snapshot.settings) ?: dispatchTracker.updateSettings(snapshot.settings)
@@ -641,6 +656,7 @@ class SuperOrchestrator(
             canonicalWhitelist = canonicalWhitelist,
             timers = timers,
             blueprints = canonicalBlueprints,
+            cards = dispatchTracker.allCards(),
         )
     }
 
@@ -701,13 +717,15 @@ class SuperOrchestrator(
 
     override fun cardById(cardId: String): DispatchedCardRef? = dispatchTracker.cardById(cardId)
 
+    override fun allCards(): List<DispatchedCardRef> = dispatchTracker.allCards()
+
     override fun dismissError() {
         threadEngine.dismissError()
     }
 
     private suspend fun gatewayListBots(query: String?): List<BotBlueprint> {
         ensureStarted()
-        val enabled = _blueprints.value.filter { it.enabledInSuper }
+        val enabled = _blueprints.value.filter { it.enabledInSuper && findGroupForBlueprint(it) == null }
         val clean = query?.trim()?.takeIf { it.isNotEmpty() } ?: return enabled
         return enabled.filter { bp ->
             bp.ref.equals(clean, ignoreCase = true) ||
@@ -990,27 +1008,38 @@ class SuperOrchestrator(
         val localWorkspaceDir = if (!bp.isRemoteToHost()) resolveLocalBotWorkspaceDir(bp.botId) else null
 
         for ((idx, raw) in attachmentPaths.withIndex()) {
-            val resolved = resolveArtifactFile(raw) ?: continue
+            val clean = raw.trim().trim('<', '>', '"', '\'')
+            if (clean.isEmpty()) continue
+            val resolved = resolveArtifactFile(clean)
+                ?: throw IllegalArgumentException("Attachment file not accessible: $clean")
             val ext = resolved.extension.lowercase(Locale.ROOT)
             if (ext in IMAGE_EXTENSIONS) {
                 runCatching { imageNormalizer(resolved) }.getOrNull()?.let { images += it }
             }
             if (bp.isRemoteToHost()) {
-                val remotePath = runCatching {
-                    remoteDispatchGateway?.stageInputFile(
+                val gateway = remoteDispatchGateway
+                    ?: throw IllegalStateException("Remote Bot dispatch is not configured")
+                val remotePath = try {
+                    gateway.stageInputFile(
                         deviceId = bp.deviceId,
                         botId = bp.botId,
                         relativePath = "inbox/$dispatchId/${idx}_${resolved.name}",
                         file = resolved,
                     )
-                }.getOrNull()
-                if (remotePath != null) stagedPaths += remotePath
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    throw IllegalStateException("Failed to stage attachment '$clean' to '${bp.deviceId}': ${error.message}", error)
+                } ?: throw IllegalStateException("Failed to stage attachment '$clean' to '${bp.deviceId}'")
+                stagedPaths += remotePath
             } else if (localWorkspaceDir != null) {
                 val inboxDir = File(File(localWorkspaceDir, "inbox"), dispatchId).apply { mkdirs() }
                 val target = File(inboxDir, "${idx}_${resolved.name}")
-                runCatching {
+                try {
                     resolved.copyTo(target, overwrite = true)
                     stagedPaths += target.absolutePath
+                } catch (error: Exception) {
+                    throw IllegalStateException("Failed to stage attachment '$clean': ${error.message}", error)
                 }
             } else {
                 stagedPaths += resolved.absolutePath
@@ -1043,9 +1072,33 @@ class SuperOrchestrator(
         return sessionId in runtimeHost.busySessionIds.value
     }
 
+    private fun findGroupForBlueprint(bp: BotBlueprint): ProjectGroup? {
+        val groups = groupGateway?.currentGroups().orEmpty()
+        if (groups.isEmpty()) return null
+        val selfId = currentSelfDeviceId()
+        val canonicalBp = SuperRuntime.canonicalBotRef(bp.deviceId, bp.botId)
+        val localAlias = SuperRuntime.canonicalBotRef(SuperRuntime.DEFAULT_LOCAL_DEVICE_ID, bp.botId)
+        val selfAlias = SuperRuntime.canonicalBotRef(selfId, bp.botId)
+        val bpIsLocal = bp.deviceId == selfId || bp.deviceId == SuperRuntime.DEFAULT_LOCAL_DEVICE_ID
+        return groups.firstOrNull { grp ->
+            grp.memberBotRefs.any { member ->
+                val cleanMember = member.trim()
+                val canonicalMember = SuperRuntime.toCanonicalBotRef(cleanMember, selfId)
+                cleanMember.equals(bp.ref, ignoreCase = true) ||
+                    canonicalMember.equals(canonicalBp, ignoreCase = true) ||
+                    (bpIsLocal && (cleanMember.equals(localAlias, ignoreCase = true) || canonicalMember.equals(selfAlias, ignoreCase = true)))
+            }
+        }
+    }
+
     private fun resolveEnabledBlueprint(query: String): BotBlueprint {
         val bp = resolveBlueprintOrNull(query)
             ?: throw IllegalArgumentException("Bot '$query' is not available in <available_bots>.")
+        findGroupForBlueprint(bp)?.let { grp ->
+            throw IllegalStateException(
+                "Bot '${bp.name}' belongs to team '${grp.name}' (${grp.id}) and must be coordinated via the group tool.",
+            )
+        }
         if (!bp.enabledInSuper) {
             throw IllegalArgumentException("Bot '${bp.name}' (${bp.ref}) is not enabled for Sora dispatch.")
         }
@@ -1152,6 +1205,44 @@ class SuperOrchestrator(
                 rebuildBlueprints()
             }
         }
+        groupGateway?.let { gateway ->
+            scope.launch {
+                gateway.groupUpdates.collect { update ->
+                    if (!hostActive.get()) return@collect
+                    val receipt = formatGroupUpdateReceipt(update)
+                    if (receipt.isNotBlank()) {
+                        runCatching { threadEngine.followUp(receipt) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun formatGroupUpdateReceipt(update: GroupSuperUpdate): String {
+        val budget = effectiveReceiptMaxChars()
+        return buildString {
+            append("[Group update]\n\n")
+            append("group: ").append(update.groupName).append(" (").append(update.groupId)
+                .append(") | messageId=").append(update.messageId)
+                .append(" | member=").append(update.botName).append(" (").append(update.botRef)
+                .append(") | status=").append(update.status.wireValue())
+            update.pendingQuestion?.let { pq ->
+                append("\npending_question requestId=").append(pq.requestId).append(": ")
+                append(pq.questions.joinToString("; ") { q -> "id=${q.id}: ${q.question}" })
+                append("\naction_hint: Decide with group(action=answer|dismiss, group=\"")
+                    .append(update.groupId).append("\", messageId=\"").append(update.messageId)
+                    .append("\", member=\"").append(update.botRef).append("\", requestId=\"")
+                    .append(pq.requestId).append("\").")
+            }
+            if (update.summary.isNotBlank()) {
+                append("\nsummary: ").append(update.summary.trim().take(budget))
+            } else if (!update.error.isNullOrBlank()) {
+                append("\nerror: ").append(update.error.trim().take(budget))
+            }
+            if (update.cardTitles.isNotEmpty()) {
+                append("\ncards: ").append(update.cardTitles.joinToString(", "))
+            }
+        }
     }
 
     private suspend fun reconcileStaleLocalDispatches() {
@@ -1186,6 +1277,9 @@ class SuperOrchestrator(
             card.copy(botRef = botRef)
         }
         dispatchTracker.recordArtifactsAndCards(canonicalArtifacts, canonicalCards)
+        if (canonicalCards.isNotEmpty()) {
+            _cardsUpdated.tryEmit(dispatchTracker.allCards())
+        }
         rebuildBlueprints()
 
         if (!hostActive.get()) return
@@ -1378,13 +1472,29 @@ class SuperOrchestrator(
         val now = clock()
         when (event) {
             is BotDispatchProgressEvent.StatusChanged -> {
+                if (event.isProgress) {
+                    stalledAlerted.remove(event.dispatchId)
+                    lastStalledReprobeMs.remove(event.dispatchId)
+                }
                 dispatchTracker.updateDispatchById(event.dispatchId) { record ->
-                    record.copy(
-                        status = event.status,
-                        activeStepText = event.activeStepText,
-                        updatedAt = now,
-                        lastProgressAt = now,
-                    )
+                    if (!event.isProgress) {
+                        record.copy(
+                            activeStepText = event.activeStepText ?: record.activeStepText,
+                            updatedAt = now,
+                        )
+                    } else {
+                        val nextStatus = if (record.status == BotDispatchStatus.STALLED && event.status == BotDispatchStatus.STALLED) {
+                            BotDispatchStatus.RUNNING
+                        } else {
+                            event.status
+                        }
+                        record.copy(
+                            status = nextStatus,
+                            activeStepText = event.activeStepText ?: record.activeStepText,
+                            updatedAt = now,
+                            lastProgressAt = now,
+                        )
+                    }
                 }
             }
             is BotDispatchProgressEvent.ApprovalRequested -> {
@@ -1415,23 +1525,41 @@ class SuperOrchestrator(
     }
 
     private suspend fun handleRemoteMilestone(milestone: BotDispatchMilestone) {
-        when (milestone) {
+        val removed = when (milestone) {
             is BotDispatchMilestone.Completed -> {
                 dispatchTracker.recordArtifactsAndCards(milestone.artifacts, milestone.cards)
-                dispatchTracker.removeDispatch(milestone.botRef, expectedDispatchId = milestone.dispatchId)
+                if (milestone.cards.isNotEmpty()) {
+                    _cardsUpdated.tryEmit(dispatchTracker.allCards())
+                }
+                val prev = dispatchTracker.removeDispatch(milestone.botRef, expectedDispatchId = milestone.dispatchId)
                 rebuildBlueprints()
+                prev
             }
             is BotDispatchMilestone.Failed -> {
                 dispatchTracker.recordArtifactsAndCards(milestone.artifacts, milestone.cards)
-                dispatchTracker.removeDispatch(milestone.botRef, expectedDispatchId = milestone.dispatchId)
+                if (milestone.cards.isNotEmpty()) {
+                    _cardsUpdated.tryEmit(dispatchTracker.allCards())
+                }
+                val prev = dispatchTracker.removeDispatch(milestone.botRef, expectedDispatchId = milestone.dispatchId)
                 rebuildBlueprints()
+                prev
             }
             is BotDispatchMilestone.Aborted -> {
-                dispatchTracker.removeDispatch(milestone.botRef, expectedDispatchId = milestone.dispatchId)
+                val prev = dispatchTracker.removeDispatch(milestone.botRef, expectedDispatchId = milestone.dispatchId)
                 rebuildBlueprints()
+                prev
             }
             is BotDispatchMilestone.Stalled,
-            is BotDispatchMilestone.WaitingInputTimeout -> Unit
+            is BotDispatchMilestone.WaitingInputTimeout -> null
+        }
+        if (milestone !is BotDispatchMilestone.Stalled && milestone !is BotDispatchMilestone.WaitingInputTimeout) {
+            stalledAlerted.remove(milestone.dispatchId)
+            lastDeltaProgressUpdateMs.remove(milestone.dispatchId)
+            lastStalledReprobeMs.remove(milestone.dispatchId)
+            removed?.pendingQuestion?.requestId?.let { reqId ->
+                questionStartedAt.remove(reqId)
+                escalatedQuestionIds.remove(reqId)
+            }
         }
         if (hostActive.get()) {
             enqueueMilestone(milestone)
@@ -1457,11 +1585,19 @@ class SuperOrchestrator(
         val selfId = currentSelfDeviceId()
         val settings = readSuperSettings() ?: SuperRuntimeSettings()
         val stallTimeoutMs = settings.stallTimeoutMs
+        val hardTimeoutMs = if (stallTimeoutMs > 0L) maxOf(stallTimeoutMs * 3L, HARD_TIMEOUT_FLOOR_MS) else 0L
         val questionTimeoutMs = settings.questionTimeoutMs
         val now = clock()
         val activeLocal = dispatchTracker.activeDispatches.value.filter { it.isOnDevice(selfId) }
 
         for (dispatch in activeLocal) {
+            if ((dispatch.status == BotDispatchStatus.RUNNING || dispatch.status == BotDispatchStatus.STALLED) &&
+                hardTimeoutMs > 0L &&
+                now - dispatch.lastProgressAt >= hardTimeoutMs
+            ) {
+                abortTimedOutDispatch(dispatch, now, hardTimeoutMs)
+                continue
+            }
             if (dispatch.status == BotDispatchStatus.RUNNING &&
                 stallTimeoutMs > 0L &&
                 now - dispatch.lastProgressAt >= stallTimeoutMs &&
@@ -1476,6 +1612,7 @@ class SuperOrchestrator(
                         dispatchId = dispatch.dispatchId,
                         status = BotDispatchStatus.STALLED,
                         activeStepText = dispatch.activeStepText,
+                        isProgress = false,
                     ),
                 )
                 enqueueMilestone(
@@ -1513,6 +1650,26 @@ class SuperOrchestrator(
         val activeRemote = dispatchTracker.activeDispatches.value.filter { !it.isOnDevice(selfId) }
         for (dispatch in activeRemote) {
             if (dispatch.linkOffline) continue
+            if ((dispatch.status == BotDispatchStatus.RUNNING || dispatch.status == BotDispatchStatus.STALLED) &&
+                hardTimeoutMs > 0L &&
+                now - dispatch.lastProgressAt >= hardTimeoutMs
+            ) {
+                runCatching { remoteDispatchGateway?.probeDispatchState(dispatch) }
+                val latestAfterProbe = dispatchTracker.activeDispatchById(dispatch.dispatchId) ?: continue
+                if ((latestAfterProbe.status == BotDispatchStatus.RUNNING || latestAfterProbe.status == BotDispatchStatus.STALLED) &&
+                    clock() - latestAfterProbe.lastProgressAt >= hardTimeoutMs
+                ) {
+                    abortTimedOutDispatch(latestAfterProbe, clock(), hardTimeoutMs)
+                    continue
+                }
+            }
+            if (dispatch.status == BotDispatchStatus.STALLED) {
+                val lastProbe = lastStalledReprobeMs[dispatch.dispatchId] ?: 0L
+                if (now - lastProbe >= STALLED_REPROBE_INTERVAL_MS) {
+                    lastStalledReprobeMs[dispatch.dispatchId] = now
+                    runCatching { remoteDispatchGateway?.probeDispatchState(dispatch) }
+                }
+            }
             if (dispatch.status == BotDispatchStatus.RUNNING &&
                 stallTimeoutMs > 0L &&
                 now - dispatch.lastProgressAt >= stallTimeoutMs
@@ -1523,6 +1680,7 @@ class SuperOrchestrator(
                     clock() - latest.lastProgressAt >= stallTimeoutMs &&
                     stalledAlerted.add(latest.dispatchId)
                 ) {
+                    lastStalledReprobeMs[latest.dispatchId] = clock()
                     dispatchTracker.updateDispatchById(latest.dispatchId) { record ->
                         record.copy(status = BotDispatchStatus.STALLED, updatedAt = clock())
                     }
@@ -1532,6 +1690,7 @@ class SuperOrchestrator(
                             dispatchId = latest.dispatchId,
                             status = BotDispatchStatus.STALLED,
                             activeStepText = latest.activeStepText,
+                            isProgress = false,
                         ),
                     )
                     enqueueMilestone(
@@ -1758,12 +1917,40 @@ class SuperOrchestrator(
         threadEngine.updateBlueprints(merged)
     }
 
+    private suspend fun abortTimedOutDispatch(
+        dispatch: BotDispatchRecord,
+        nowMs: Long,
+        hardTimeoutMs: Long,
+    ) {
+        val bp = _blueprints.value.firstOrNull { it.ref == dispatch.botRef }
+        if (dispatch.isOnDevice(currentSelfDeviceId())) {
+            runCatching { runtimeHost.stopBot(dispatch.botId, cancelQueuedDispatches = false) }
+        } else if (bp != null) {
+            runCatching { remoteDispatchGateway?.stop(bp) }
+        }
+        clearLocalTrackingForBotRef(dispatch.botRef)
+        dispatchTracker.removeDispatch(dispatch.botRef, expectedDispatchId = dispatch.dispatchId)
+        rebuildBlueprints()
+        if (hostActive.get()) {
+            enqueueMilestone(
+                BotDispatchMilestone.Failed(
+                    dispatchId = dispatch.dispatchId,
+                    botRef = dispatch.botRef,
+                    botName = dispatch.botName,
+                    error = "Dispatch exceeded hard timeout (${hardTimeoutMs / 60_000L}m without progress) and was stopped.",
+                    timestamp = nowMs,
+                ),
+            )
+        }
+    }
+
     private fun clearLocalTrackingForBotRef(botRef: String) {
         dispatchTracker.activeDispatches.value
             .filter { it.botRef == botRef }
             .forEach { record ->
                 stalledAlerted.remove(record.dispatchId)
                 lastDeltaProgressUpdateMs.remove(record.dispatchId)
+                lastStalledReprobeMs.remove(record.dispatchId)
                 record.pendingQuestion?.requestId?.let { reqId ->
                     questionStartedAt.remove(reqId)
                     escalatedQuestionIds.remove(reqId)
@@ -1790,6 +1977,8 @@ class SuperOrchestrator(
         private const val MIN_MILESTONE_BODY_CHARS = 120
         private const val MAX_PROMPT_PREVIEW = 180
         private const val DELTA_PROGRESS_THROTTLE_MS = 1_000L
+        private const val STALLED_REPROBE_INTERVAL_MS = 60_000L
+        private const val HARD_TIMEOUT_FLOOR_MS = 30L * 60_000L
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
     }
 }

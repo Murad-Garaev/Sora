@@ -5,9 +5,11 @@ import { useWorkbenchStore } from "../stores/workbenchStore";
 export function ContextMenu({
   trigger,
   children,
+  onOpenChange,
 }: {
   trigger: ReactNode;
   children: ReactNode;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const pushedRef = useRef(false);
 
@@ -19,6 +21,7 @@ export function ContextMenu({
       pushedRef.current = false;
       useWorkbenchStore.getState().popOverlay();
     }
+    onOpenChange?.(open);
   };
 
   useEffect(() => {

@@ -34,6 +34,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -48,9 +49,10 @@ import kotlinx.serialization.json.put
 
 object SuperWireCodec {
     const val MAX_SNAPSHOT_GZIP_BYTES: Int = 6 * 1024 * 1024
+    private const val MAX_UNCOMPRESSED_SNAPSHOT_BYTES: Int = 28 * 1024 * 1024
+    private const val INLINE_IMAGE_MIN_DATA_CHARS: Int = 16_384
+    private const val SNAPSHOT_BLOCK_TEXT_LIMIT: Int = 4_000
     private val JSON = Json { ignoreUnknownKeys = true }
-    private val INLINE_BASE64_IMAGE_REGEX =
-        Regex(""""data"\s*:\s*"[A-Za-z0-9+/=]{16384,}"\s*,\s*"mimeType"\s*:\s*"image/[^"]+"""")
 
     fun encodeThreadState(state: SuperThreadState, maxChars: Int = HistoryWireCodec.DEFAULT_WIRE_BUDGET_CHARS): JsonObject {
         val budgeted = HistoryWireCodec.encodeMessagesBudgeted(state.messages, maxChars = maxChars)
@@ -272,6 +274,7 @@ object SuperWireCodec {
                 put("browserTools", bp.capabilities.browserTools)
                 put("memoryDispatch", bp.capabilities.memoryDispatch)
                 put("memoryScope", bp.capabilities.memoryScope.name)
+                bp.capabilities.systemShell?.takeIf { it.isNotBlank() }?.let { put("systemShell", it) }
                 if (bp.capabilities.disabledBaseTools.isNotEmpty()) {
                     put(
                         "disabledBaseTools",
@@ -298,6 +301,7 @@ object SuperWireCodec {
                 memoryScope = capsObj.str("memoryScope")?.let { runCatching { MemoryAccessScope.valueOf(it) }.getOrNull() }
                     ?: MemoryAccessScope.PERSONAL,
                 disabledBaseTools = capsObj.stringList("disabledBaseTools"),
+                systemShell = capsObj.str("systemShell")?.takeIf { it.isNotBlank() },
             )
         } else {
             BotCapabilitiesSummary()
@@ -554,12 +558,63 @@ object SuperWireCodec {
         }
 
     fun encodeSnapshotGzip(snapshot: SuperHostSnapshotData): ByteArray {
-        val raw = encodeSnapshotJson(snapshot).toString().toByteArray(Charsets.UTF_8)
-        val compressed = gzip(raw)
-        if (compressed.size <= MAX_SNAPSHOT_GZIP_BYTES) return compressed
-        val strippedJsonl = stripLargeInlineImages(snapshot.router.sessionJsonl)
-        val trimmed = snapshot.copy(router = snapshot.router.copy(sessionJsonl = strippedJsonl))
-        return gzip(encodeSnapshotJson(trimmed).toString().toByteArray(Charsets.UTF_8))
+        var current = snapshot
+        val fitsBudget: (ByteArray, ByteArray) -> Boolean = { raw, gz ->
+            raw.size <= MAX_UNCOMPRESSED_SNAPSHOT_BYTES && gz.size <= MAX_SNAPSHOT_GZIP_BYTES
+        }
+        val raw0 = encodeSnapshotJson(current).toString().toByteArray(Charsets.UTF_8)
+        val gz0 = gzip(raw0)
+        if (fitsBudget(raw0, gz0)) return gz0
+
+        val strippedJsonl = stripLargeInlineImages(current.router.sessionJsonl)
+        current = current.copy(router = current.router.copy(sessionJsonl = strippedJsonl))
+        val raw1 = encodeSnapshotJson(current).toString().toByteArray(Charsets.UTF_8)
+        val gz1 = gzip(raw1)
+        if (fitsBudget(raw1, gz1)) return gz1
+
+        val truncatedJsonl = truncateLargeJsonlPayloads(current.router.sessionJsonl, SNAPSHOT_BLOCK_TEXT_LIMIT)
+        current = current.copy(router = current.router.copy(sessionJsonl = truncatedJsonl))
+        val raw2 = encodeSnapshotJson(current).toString().toByteArray(Charsets.UTF_8)
+        val gz2 = gzip(raw2)
+        if (fitsBudget(raw2, gz2)) return gz2
+
+        if (current.blueprints.any { !it.avatar.isNullOrBlank() }) {
+            current = current.copy(blueprints = current.blueprints.map { it.copy(avatar = null) })
+            val raw2b = encodeSnapshotJson(current).toString().toByteArray(Charsets.UTF_8)
+            val gz2b = gzip(raw2b)
+            if (fitsBudget(raw2b, gz2b)) return gz2b
+        }
+
+        val lines = current.router.sessionJsonl.lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.size > 2) {
+            val header = lines.firstOrNull()?.takeIf { first ->
+                runCatching {
+                    (JSON.parseToJsonElement(first) as? JsonObject)?.str("type") == "session"
+                }.getOrDefault(false)
+            }
+            val body = if (header != null) lines.drop(1) else lines
+            var keepTail = (body.size * 2) / 3
+            while (keepTail >= 1) {
+                val compactedLines = buildList {
+                    if (header != null) add(header)
+                    addAll(body.takeLast(keepTail))
+                }
+                val candidate = current.copy(
+                    router = current.router.copy(sessionJsonl = compactedLines.joinToString("\n")),
+                )
+                val rawN = encodeSnapshotJson(candidate).toString().toByteArray(Charsets.UTF_8)
+                val gzN = gzip(rawN)
+                if (fitsBudget(rawN, gzN)) return gzN
+                if (keepTail == 1) break
+                keepTail = (keepTail / 2).coerceAtLeast(1)
+            }
+        }
+
+        val minimal = current.copy(
+            router = current.router.copy(sessionJsonl = ""),
+            blueprints = current.blueprints.map { it.copy(avatar = null) },
+        )
+        return gzip(encodeSnapshotJson(minimal).toString().toByteArray(Charsets.UTF_8))
     }
 
     fun decodeSnapshotGzip(gzipBytes: ByteArray): SuperHostSnapshotData? {
@@ -633,6 +688,14 @@ object SuperWireCodec {
                 },
             )
         }
+        if (snapshot.cards.isNotEmpty()) {
+            put(
+                "cards",
+                buildJsonArray {
+                    snapshot.cards.forEach { add(encodeCardRef(it)) }
+                },
+            )
+        }
     }
 
     fun decodeSnapshotJson(obj: JsonObject): SuperHostSnapshotData? {
@@ -691,11 +754,63 @@ object SuperWireCodec {
             blueprints = (obj["blueprints"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonObject)?.let(::decodeBlueprint) }
                 .orEmpty(),
+            cards = (obj["cards"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonObject)?.let(::decodeCardRef) }
+                .orEmpty(),
         )
     }
 
-    private fun stripLargeInlineImages(jsonl: String): String =
-        INLINE_BASE64_IMAGE_REGEX.replace(jsonl, """"type":"text","text":"[Image omitted in backup snapshot]"""")
+    private fun stripLargeInlineImages(jsonl: String): String {
+        if (jsonl.isBlank()) return jsonl
+        return jsonl.lineSequence().joinToString("\n") { line ->
+            if (line.isBlank()) return@joinToString line
+            val parsed = runCatching { JSON.parseToJsonElement(line) }.getOrNull() ?: return@joinToString line
+            transformSnapshotElement(parsed, stripImages = true, maxTextChars = Int.MAX_VALUE).toString()
+        }
+    }
+
+    private fun truncateLargeJsonlPayloads(jsonl: String, maxTextChars: Int): String {
+        if (jsonl.isBlank()) return jsonl
+        return jsonl.lineSequence().joinToString("\n") { line ->
+            if (line.isBlank()) return@joinToString line
+            val parsed = runCatching { JSON.parseToJsonElement(line) }.getOrNull() ?: return@joinToString line
+            transformSnapshotElement(parsed, stripImages = true, maxTextChars = maxTextChars).toString()
+        }
+    }
+
+    private fun transformSnapshotElement(
+        element: JsonElement,
+        stripImages: Boolean,
+        maxTextChars: Int,
+    ): JsonElement = when (element) {
+        is JsonArray -> JsonArray(element.map { transformSnapshotElement(it, stripImages, maxTextChars) })
+        is JsonObject -> {
+            val typeStr = (element["type"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            val dataStr = (element["data"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            if (stripImages && typeStr == "image" && dataStr != null && dataStr.length >= INLINE_IMAGE_MIN_DATA_CHARS) {
+                buildJsonObject {
+                    put("type", "text")
+                    put("text", "[Image omitted in backup snapshot]")
+                }
+            } else {
+                buildJsonObject {
+                    element.forEach { (key, value) ->
+                        if (maxTextChars < Int.MAX_VALUE &&
+                            (key == "text" || key == "thinking" || key == "output") &&
+                            value is JsonPrimitive &&
+                            value.isString &&
+                            value.content.length > maxTextChars
+                        ) {
+                            put(key, value.content.take(maxTextChars) + "… [truncated in backup snapshot]")
+                        } else {
+                            put(key, transformSnapshotElement(value, stripImages, maxTextChars))
+                        }
+                    }
+                }
+            }
+        }
+        else -> element
+    }
 
     private fun gzip(bytes: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()

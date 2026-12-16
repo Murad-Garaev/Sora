@@ -115,11 +115,6 @@ internal fun BaseToolsSheet(
                             DdListRow(
                                 icon = baseToolIcon(descriptor.id),
                                 title = baseToolTitle(descriptor.id),
-                                subtitle = if (!descriptor.available && descriptor.id == "system_shell") {
-                                    stringResource(R.string.bot_tools_screen_permission)
-                                } else {
-                                    null
-                                },
                                 enabled = rowEnabled,
                                 onClick = { toggle(!enabled) },
                                 modifier = Modifier.testTag("base_tool_row_${descriptor.id}"),

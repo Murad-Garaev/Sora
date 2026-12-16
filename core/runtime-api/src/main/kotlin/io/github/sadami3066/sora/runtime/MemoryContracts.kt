@@ -331,13 +331,13 @@ data class MemoryInjectionBudget(
     val directoryMaxChars: Int? = null,
 ) {
     companion object {
-        const val DEFAULT_PERSONAL_PROFILE_CHARS = 10_500
-        const val DEFAULT_PERSONAL_RELATIONS_CHARS = 2_500
-        const val DEFAULT_PERSONAL_EVENTS_CHARS = 1_800
-        const val DEFAULT_PERSONAL_DIRECTORY_CHARS = 1_200
-        const val DEFAULT_WORK_PROFILE_CHARS = 8_000
-        const val DEFAULT_WORK_RELATIONS_CHARS = 2_000
-        const val DEFAULT_WORK_EVENTS_CHARS = 2_000
+        const val DEFAULT_PERSONAL_PROFILE_CHARS = 4_500
+        const val DEFAULT_PERSONAL_RELATIONS_CHARS = 1_500
+        const val DEFAULT_PERSONAL_EVENTS_CHARS = 1_200
+        const val DEFAULT_PERSONAL_DIRECTORY_CHARS = 600
+        const val DEFAULT_WORK_PROFILE_CHARS = 4_000
+        const val DEFAULT_WORK_RELATIONS_CHARS = 1_200
+        const val DEFAULT_WORK_EVENTS_CHARS = 1_200
         const val MIN_AUTO_PROFILE_CHARS = 1_500
         const val MIN_AUTO_RELATIONS_CHARS = 500
         const val MIN_AUTO_EVENTS_CHARS = 500
@@ -392,7 +392,7 @@ data class MemorySettings(
     companion object {
         const val DEFAULT_HOT_IDLE_DEBOUNCE_SECONDS = 120
         const val DEFAULT_COLD_CONSOLIDATION_HOURS = 12
-        const val DEFAULT_INJECTION_MAX_CHARS = 16_000
+        const val DEFAULT_INJECTION_MAX_CHARS = 8_000
         const val INJECTION_MIN_CHARS = 4_000
         const val INJECTION_MAX_CHARS = 64_000
         const val INJECTION_STEP_CHARS = 4_000

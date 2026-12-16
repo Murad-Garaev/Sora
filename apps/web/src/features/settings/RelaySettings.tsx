@@ -240,8 +240,8 @@ export function RelaySettings() {
                 setAllowRemoteGuardNotice(null);
                 void setRelayAllowRemote(client, checked)
                   .catch((err) => {
-                    if (err instanceof HostApiError && err.status === 409) {
-                      setAllowRemoteGuardNotice(err.message || t("relay.allowRemoteHostGuard"));
+                    if (err instanceof HostApiError && (err.code === "super_host_active" || err.status === 409)) {
+                      setAllowRemoteGuardNotice(t("relay.allowRemoteHostGuard"));
                     } else {
                       setError(err instanceof Error ? err.message : "Failed");
                     }
@@ -412,7 +412,9 @@ export function RelaySettings() {
                     !cand.online
                       ? t("nav.offline")
                       : !cand.supportsSuperHost
-                        ? t("super.hostNeedUpdate")
+                        ? cand.remoteAccessDisabled
+                          ? t("super.hostRemoteDisabled")
+                          : t("super.hostNeedUpdate")
                         : null,
                   ].filter(Boolean);
                   return {

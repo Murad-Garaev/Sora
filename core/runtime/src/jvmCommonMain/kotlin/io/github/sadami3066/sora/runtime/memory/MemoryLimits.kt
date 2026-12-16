@@ -31,7 +31,7 @@ object MemoryLimits {
     const val MAX_ENTITIES_PER_EVENT = 20
     const val MAX_ALIASES_PER_ENTITY = 32
     const val SOFT_MAX_ACTIVE_BLOCKS = 15
-    const val MAX_RENDERED_CONTEXT_CHARS = 16_000
+    const val MAX_RENDERED_CONTEXT_CHARS = 8_000
     const val MAX_JSON_OBJECT_CHARS = 8_192
     const val MAX_SYNC_BLOCK_CONTENT_CHARS = 32_768
     const val MAX_SYNC_LIST_ITEMS = 64

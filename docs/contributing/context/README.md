@@ -50,7 +50,7 @@ flowchart LR
 | 插件 `preamble` / `rules` / `sections` | 可覆盖 | 按优先级合并，有 32 KiB / 64 KiB 预算 |
 | `SYSTEM.md` | 当前未生效 | 建会话时删除 `agentDir/SYSTEM.md`，且宿主 preamble 覆盖 |
 | SDK `docs` section | 当前未生效 | 宿主 `docsPaths` 为空 |
-| SDK `ls` / `grep` / `find` | 当前未生效 | `PiSessionEngine` 显式过滤 |
+| SDK `ls` / `grep` / `find` | 当前未生效 | `PiSessionEngine` 过滤并替换为宿主 RE2J 并行查询工具（`LocalQueryTools.kt`） |
 | SDK `bash` | 当前未生效 | 被宿主 `SoraBashTool` 替换 |
 | SDK MCP `tool_search` | 当前未生效 | 宿主传入 `autoEnableToolSearch = false`，使用宿主版 |
 

@@ -457,6 +457,7 @@ class MemoryAgentService(
                 val extracted = MemoryTranscriptExtractor.extract(
                     eligiblePrePause,
                     minMessages,
+                    maxTotalChars = DEFAULT_MAX_TRANSCRIPT_CHARS,
                 )
                 if (extracted != null && extracted.hash != watermark?.lastHash) {
                     enqueueSessionJob(captured, jobKind, extracted, pauseNote = true)
@@ -471,6 +472,7 @@ class MemoryAgentService(
         val extracted = MemoryTranscriptExtractor.extract(
             eligible,
             minMessages,
+            maxTotalChars = DEFAULT_MAX_TRANSCRIPT_CHARS,
         )
         val tailMsgId = delta.lastOrNull { it is SessionMessageEntry }?.id
         if (extracted == null) {
@@ -698,5 +700,6 @@ class MemoryAgentService(
         private const val MIN_RETRY_WAKE_DELAY_MS = 1_000L
         private const val STARTUP_MIN_NEW_EVENTS = 5
         private const val WORKER_MIN_NEW_EVENTS = 1
+        private const val DEFAULT_MAX_TRANSCRIPT_CHARS = 16_000
     }
 }

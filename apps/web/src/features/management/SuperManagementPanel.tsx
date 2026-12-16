@@ -30,9 +30,9 @@ import type { ManagementSectionId } from "./ManagementWorkspace";
 
 const DEFAULT_SUPER_SETTINGS: HostSuperSettingsDto = {
   stallTimeoutMinutes: 10,
-  questionTimeoutMinutes: 30,
+  questionTimeoutMinutes: 3,
   coalesceWindowMs: 1500,
-  receiptMaxChars: 4000,
+  receiptMaxChars: 1500,
 };
 
 export function SuperManagementPanel({
@@ -101,10 +101,13 @@ export function SuperManagementPanel({
     }
   }, [client, t]);
 
+  const hostIdentityKey = `${hostStatus?.mode ?? ""}:${hostStatus?.hostDeviceId ?? ""}:${hostStatus?.epoch ?? 0}`;
+
   useEffect(() => {
     if (!client) return;
     setError(null);
     setTeamLoading(true);
+    setSettingsDraft(null);
     void refreshHost(client);
     void refreshGroups(client);
     void refreshTeam(client).finally(() => setTeamLoading(false));
@@ -112,7 +115,7 @@ export function SuperManagementPanel({
       setError(err instanceof Error ? err.message : "Failed to load settings"),
     );
     void loadRulesDoc();
-  }, [client, loadRulesDoc, refreshGroups, refreshHost, refreshSuperSettings, refreshTeam]);
+  }, [client, hostIdentityKey, loadRulesDoc, refreshGroups, refreshHost, refreshSuperSettings, refreshTeam]);
 
   useEffect(() => {
     if (superSettings && !settingsDraft) {
@@ -561,12 +564,12 @@ export function SuperManagementPanel({
                     type="number"
                     disabled={busy || hostReadOnly}
                     min={500}
-                    max={32000}
+                    max={10000}
                     value={settingsDraft.receiptMaxChars}
                     onChange={(e) => {
                       updateSettingsDraft({
                         ...settingsDraft,
-                        receiptMaxChars: Number(e.target.value) || 4000,
+                        receiptMaxChars: Number(e.target.value) || 1500,
                       });
                     }}
                   />

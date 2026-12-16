@@ -47,7 +47,7 @@ private enum class MemoryModelTarget {
     COLD,
 }
 
-private val IDLE_DEBOUNCE_OPTIONS_SECONDS = listOf(30, 60, 180, 300)
+private val IDLE_DEBOUNCE_OPTIONS_SECONDS = listOf(30, 60, 120, 180, 300)
 private val COLD_CONSOLIDATION_HOUR_OPTIONS = listOf(6, 12, 24, 0)
 private const val INJECTION_UNLIMITED_TICK =
     MemorySettings.INJECTION_MAX_CHARS + MemorySettings.INJECTION_STEP_CHARS

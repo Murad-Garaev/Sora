@@ -19,7 +19,7 @@ bcpkix = "1.86"
 okhttp = "5.4.0"
 work = "2.10.5"
 sqlite = "2.7.1"
-pi = "0.7.1"
+pi = "0.7.2"
 junit = "4.13.2"
 json = "20240303"
 androidx-test-runner = "1.7.0"
@@ -28,6 +28,7 @@ clikt = "5.2.1"
 jline = "4.7.0"
 ktor = "3.6.2"
 zxing = "3.5.4"
+re2j = "1.9"
 
 [libraries]
 androidx-core = { module = "androidx.core:core-ktx", version.ref = "core" }
@@ -77,6 +78,7 @@ ktor-server-cio = { module = "io.ktor:ktor-server-cio-jvm", version.ref = "ktor"
 ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negotiation-jvm", version.ref = "ktor" }
 ktor-serialization-kotlinx-json = { module = "io.ktor:ktor-serialization-kotlinx-json-jvm", version.ref = "ktor" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+re2j = { module = "com.google.re2j:re2j", version.ref = "re2j" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

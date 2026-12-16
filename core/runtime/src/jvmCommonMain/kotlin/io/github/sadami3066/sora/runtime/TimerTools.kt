@@ -9,6 +9,7 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -141,11 +142,16 @@ private fun buildTimerParameters(
                 put(
                     "description",
                     if (hasFederatedGateway) {
-                        "Optional target Bot id or canonical ref (e.g. home, bot:<deviceId>:<botId>, or sora). Supported on create and update."
+                        "Optional target: 'sora', a Bot id or canonical ref (e.g. home, bot:<deviceId>:<botId>), or 'group:<groupId>' for a team timer. Supported on create and update."
                     } else {
-                        "Optional bot id (e.g. home) to bind a created timer to that Bot instead of Sora"
+                        "Optional target: 'sora', a Bot id (e.g. home), or 'group:<groupId>' to bind a created timer to that Bot or team instead of Sora"
                     },
                 )
+            }
+            putJsonObject("targetMemberBotRefs") {
+                put("type", "array")
+                putJsonObject("items") { put("type", "string") }
+                put("description", "Optional member bot refs subset when botId is 'group:<groupId>'; omit to notify all team members")
             }
         }
     }
@@ -178,9 +184,9 @@ private fun timerTool(
     }
     val fullDescription = if (scope == TimerToolScope.SORA_AND_BOTS) {
         if (activeGateway != null) {
-            "$baseDescription Lists and manages Sora timers plus local and paired peer Bot timers; pass botId (local id or canonical bot:<deviceId>:<botId>) on create or update."
+            "$baseDescription Lists and manages Sora, team (group:<groupId>), plus local and paired peer Bot timers; pass botId (sora, group:<groupId>, or bot id/ref) on create or update."
         } else {
-            "$baseDescription Lists and manages both Sora timers and Bot timers; pass botId on create to schedule a reminder directly on a specific Bot."
+            "$baseDescription Lists and manages Sora, team (group:<groupId>), and Bot timers; pass botId on create to schedule a reminder directly on a specific Bot or team."
         }
     } else {
         baseDescription
@@ -231,7 +237,10 @@ private suspend fun createTimer(
 ): AgentToolResult {
     val allowed = buildSet {
         addAll(listOf("action", "prompt", "name", "frequency", "date", "time", "cron", "enabled"))
-        if (scope == TimerToolScope.SORA_AND_BOTS) add("botId")
+        if (scope == TimerToolScope.SORA_AND_BOTS) {
+            add("botId")
+            add("targetMemberBotRefs")
+        }
     }
     validateActionArgs(
         label = "timer(action=create)",
@@ -248,11 +257,16 @@ private suspend fun createTimer(
     }
     val targetBotId = if (requestedBotId != null) {
         if (botTargetValidator != null && !botTargetValidator(requestedBotId)) {
-            throw IllegalArgumentException("Bot not found: $requestedBotId")
+            throw IllegalArgumentException("Target not found: $requestedBotId")
         }
         requestedBotId
     } else {
         currentTargetBotId(session)
+    }
+    val targetMemberBotRefs = if (scope == TimerToolScope.SORA_AND_BOTS && SuperRuntime.isGroupTimerTarget(targetBotId)) {
+        args.optionalStringList("targetMemberBotRefs").orEmpty()
+    } else {
+        emptyList()
     }
     val prompt = args.requiredString("prompt")
     val frequency = args.requiredString("frequency")
@@ -265,6 +279,7 @@ private suspend fun createTimer(
             trigger = trigger,
             enabled = args.boolOrNull("enabled") ?: true,
             targetBotId = targetBotId,
+            targetMemberBotRefs = targetMemberBotRefs,
         ),
     )
     return textResult(timerJson(created, includeTarget = scope == TimerToolScope.SORA_AND_BOTS).toString())
@@ -301,7 +316,10 @@ private suspend fun updateTimer(
         label = "timer(action=update)",
         args = args,
         parameters = parameters,
-        allowedFields = setOf("action", "id", "prompt", "name", "frequency", "date", "time", "cron", "enabled"),
+        allowedFields = buildSet {
+            addAll(listOf("action", "id", "prompt", "name", "frequency", "date", "time", "cron", "enabled"))
+            if (scope == TimerToolScope.SORA_AND_BOTS) add("targetMemberBotRefs")
+        },
         requiredFields = setOf("id"),
     )
     val currentTarget = currentTargetBotId(requireSession(binding))
@@ -321,6 +339,11 @@ private suspend fun updateTimer(
         prompt = args.stringOrNull("prompt")?.takeIf { it.isNotBlank() },
         trigger = trigger,
         enabled = args.boolOrNull("enabled"),
+        targetMemberBotRefs = if (scope == TimerToolScope.SORA_AND_BOTS && SuperRuntime.isGroupTimerTarget(existing.targetBotId)) {
+            args.optionalStringList("targetMemberBotRefs")
+        } else {
+            null
+        },
     )
     val updated = service.update(id, patch)
         ?: throw IllegalArgumentException("Timer not found: $id")
@@ -366,7 +389,7 @@ private suspend fun createFederatedTimer(
         label = "timer(action=create)",
         args = args,
         parameters = parameters,
-        allowedFields = setOf("action", "prompt", "name", "frequency", "date", "time", "cron", "enabled", "botId"),
+        allowedFields = setOf("action", "prompt", "name", "frequency", "date", "time", "cron", "enabled", "botId", "targetMemberBotRefs"),
         requiredFields = setOf("prompt", "frequency"),
     )
     val session = requireSession(binding)
@@ -382,6 +405,7 @@ private suspend fun createFederatedTimer(
         prompt = prompt,
         trigger = trigger,
         enabled = args.boolOrNull("enabled") ?: true,
+        targetMemberBotRefs = args.optionalStringList("targetMemberBotRefs").orEmpty(),
     )
     return textResult(federatedTimerJson(created).toString())
 }
@@ -414,7 +438,7 @@ private suspend fun updateFederatedTimer(
         label = "timer(action=update)",
         args = args,
         parameters = parameters,
-        allowedFields = setOf("action", "id", "prompt", "name", "frequency", "date", "time", "cron", "enabled", "botId"),
+        allowedFields = setOf("action", "id", "prompt", "name", "frequency", "date", "time", "cron", "enabled", "botId", "targetMemberBotRefs"),
         requiredFields = setOf("id"),
     )
     requireSession(binding)
@@ -436,6 +460,7 @@ private suspend fun updateFederatedTimer(
         prompt = args.stringOrNull("prompt")?.takeIf { it.isNotBlank() },
         trigger = trigger,
         enabled = args.boolOrNull("enabled"),
+        targetMemberBotRefs = args.optionalStringList("targetMemberBotRefs"),
     ) ?: throw IllegalArgumentException("Timer not found: $id")
     return textResult(federatedTimerJson(updated).toString())
 }
@@ -478,6 +503,11 @@ private fun federatedTimerJson(entry: FederatedTimerEntry): JsonObject = buildJs
     })
     if (isGroup) {
         SuperRuntime.groupIdFromTimerTarget(item.targetBotId)?.let { put("groupId", it) }
+        if (item.targetMemberBotRefs.isNotEmpty()) {
+            putJsonArray("targetMemberBotRefs") {
+                item.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) }
+            }
+        }
     } else if (!isSora) {
         put("botId", entry.targetBotRef?.takeIf { it.isNotBlank() } ?: item.targetBotId)
     }
@@ -541,6 +571,11 @@ private fun timerJson(timer: Timer, includeTarget: Boolean = false): JsonObject 
         })
         if (isGroup) {
             SuperRuntime.groupIdFromTimerTarget(timer.targetBotId)?.let { put("groupId", it) }
+            if (timer.targetMemberBotRefs.isNotEmpty()) {
+                putJsonArray("targetMemberBotRefs") {
+                    timer.targetMemberBotRefs.forEach { add(JsonPrimitive(it)) }
+                }
+            }
         } else if (!isSora) {
             put("botId", timer.targetBotId)
         }
@@ -632,3 +667,10 @@ private fun JsonObject.boolOrNull(name: String): Boolean? =
 private fun JsonObject.requiredString(name: String): String =
     stringOrNull(name)?.trim()?.takeIf { it.isNotEmpty() }
         ?: throw IllegalArgumentException("Missing required parameter: $name")
+
+private fun JsonObject.optionalStringList(name: String): List<String>? {
+    if (!containsKey(name) || this[name] is JsonNull) return null
+    val arr = this[name] as? JsonArray
+        ?: throw IllegalArgumentException("$name must be an array of strings")
+    return arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }.distinct()
+}

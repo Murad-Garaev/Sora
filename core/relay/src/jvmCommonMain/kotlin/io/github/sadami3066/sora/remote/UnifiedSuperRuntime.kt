@@ -21,6 +21,7 @@ import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperCallerContext
 import io.github.sadami3066.sora.runtime.SuperHostCandidate
 import io.github.sadami3066.sora.runtime.SuperHostMode
+import io.github.sadami3066.sora.runtime.SuperHostNoticeKind
 import io.github.sadami3066.sora.runtime.SuperHostStatus
 import io.github.sadami3066.sora.runtime.SuperModelCatalog
 import io.github.sadami3066.sora.runtime.SuperRuntime
@@ -94,6 +95,7 @@ class UnifiedSuperRuntime(
     private var importedEpoch: Long = 0L
     private var pendingImportRetry: Boolean = false
     private var importRetryCount: Int = 0
+    private var lastImportError: String? = null
     private var importRetryJob: Job? = null
     private var handoverFallbackJob: Job? = null
     private var snapshotDebounceJob: Job? = null
@@ -190,17 +192,21 @@ class UnifiedSuperRuntime(
             isSelf = true,
             isCurrentHost = hostId == account.deviceId,
             lastSeen = System.currentTimeMillis(),
+            remoteAccessDisabled = !allowRemote,
         )
         val peerCandidates = peers.map { dev ->
+            val hasMeshV2 = CAPABILITY_MESH_V2 in dev.capabilities
+            val supportsHost = CAPABILITY_SUPER_HOST in dev.capabilities
             SuperHostCandidate(
                 deviceId = dev.deviceId,
                 name = dev.name.ifBlank { dev.deviceId },
                 platform = dev.platform,
                 online = selfOnline && dev.online,
-                supportsSuperHost = CAPABILITY_SUPER_HOST in dev.capabilities,
+                supportsSuperHost = supportsHost,
                 isSelf = false,
                 isCurrentHost = hostId == dev.deviceId,
                 lastSeen = dev.lastSeen,
+                remoteAccessDisabled = hasMeshV2 && !supportsHost,
             )
         }
         listOf(selfCandidate) + peerCandidates
@@ -323,6 +329,9 @@ class UnifiedSuperRuntime(
     override fun cardById(cardId: String): DispatchedCardRef? =
         delegate().cardById(cardId)
 
+    override fun allCards(): List<DispatchedCardRef> =
+        delegate().allCards()
+
     override fun dismissError() {
         localOrchestrator.dismissError()
         remoteClient.dismissError()
@@ -330,7 +339,7 @@ class UnifiedSuperRuntime(
     }
 
     override fun dismissHostNotice() {
-        _hostStatus.update { it.copy(notice = null) }
+        _hostStatus.update { it.copy(notice = null, noticeKind = null, noticeArg = null) }
     }
 
     override suspend fun listSuperModels(): SuperModelCatalog? =
@@ -386,8 +395,47 @@ class UnifiedSuperRuntime(
     }
 
     override suspend fun retryHostConnection() {
+        importRetryCount = 0
+        lastImportError = null
+        importRetryJob?.cancel()
+        importRetryJob = null
         refreshSuperHostFromRelay()
         reconcileRole()
+    }
+
+    override suspend fun forceTakeoverWithoutSnapshot() {
+        roleMutex.withLock {
+            val account = relayAccounts.read() ?: return@withLock
+            val superHost = relayLive.superHost.value ?: return@withLock
+            if (superHost.deviceId != account.deviceId || !pendingImportRetry) return@withLock
+            pendingImportRetry = false
+            importRetryCount = 0
+            lastImportError = null
+            importRetryJob?.cancel()
+            importRetryJob = null
+            appliedAccountId = account.accountId
+            appliedEpoch = superHost.epoch
+            importedEpoch = superHost.epoch
+            persistHostState()
+            localOrchestrator.setHostActive(true)
+            val meshUpgradeNames = computeMeshUpgradeNames(relayLive.state.value, relayLive.relayCapabilities.value)
+            _hostStatus.value = SuperHostStatus(
+                mode = SuperHostMode.LOCAL_HOST,
+                selfDeviceId = account.deviceId,
+                hostDeviceId = account.deviceId,
+                hostDeviceName = account.deviceName.ifBlank { localDeviceNameProvider() },
+                hostPlatform = localPlatform,
+                epoch = superHost.epoch,
+                hostOnline = relayLive.state.value == RelayLiveState.Online,
+                lastSyncedAt = System.currentTimeMillis(),
+                notice = meshUpgradeNames?.let { formatMeshUpgradeNotice(it) },
+                noticeKind = if (meshUpgradeNames != null) SuperHostNoticeKind.MESH_UPGRADE else null,
+                noticeArg = meshUpgradeNames,
+            )
+            if (relayLive.state.value == RelayLiveState.Online && superHost.snapshotRevision == null) {
+                scheduleSnapshotPush(immediate = true)
+            }
+        }
     }
 
     suspend fun syncDefaultModel(config: io.github.sadami3066.sora.runtime.ModelConfig) {
@@ -455,6 +503,7 @@ class UnifiedSuperRuntime(
         var preparedLocalHandover = false
         var preparedRemoteHostId: String? = null
         var preparedExpectedEpoch: Long? = null
+        var relaySwitched = false
         try {
             // Step 1: Gracefully prepare old host if online.
             if (currentHostId != null && currentEpoch != null) {
@@ -491,8 +540,9 @@ class UnifiedSuperRuntime(
                                 _hostStatus.value = prevStatus
                                 return@withLock SuperSwitchHostResult.NeedsBusyConfirmation(oldPeer.name)
                             }
-                            if (outcome.error.code != "device_offline" && outcome.error.code != "timeout") {
-                                logWarn("UnifiedSuperRuntime", "prepare_handover warning: ${outcome.error.message}")
+                            if (outcome.error.code !in setOf("device_offline", "timeout", "peer_offline", "not_found")) {
+                                _hostStatus.value = prevStatus
+                                return@withLock SuperSwitchHostResult.Failed(outcome.error.message, outcome.error.code)
                             }
                         }
                     }
@@ -506,6 +556,7 @@ class UnifiedSuperRuntime(
                 targetDeviceId = cleanTarget,
                 expectedEpoch = currentEpoch,
             )
+            relaySwitched = true
             cancelHandoverFallback()
             relayLive.updateSuperHostFromHttp(updated, reason = "switch")
             switchingInProgress.set(false)
@@ -517,37 +568,43 @@ class UnifiedSuperRuntime(
             )
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
-                if (preparedLocalHandover) {
-                    cancelHandoverFallback()
-                    localOrchestrator.resumeAfterFailedHandover()
-                } else if (preparedRemoteHostId != null) {
-                    cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                if (!relaySwitched) {
+                    if (preparedLocalHandover) {
+                        cancelHandoverFallback()
+                        localOrchestrator.resumeAfterFailedHandover()
+                    } else if (preparedRemoteHostId != null) {
+                        cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                    }
+                    _hostStatus.value = prevStatus
                 }
-                _hostStatus.value = prevStatus
             }
             throw cancelled
         } catch (conflict: RelaySuperHostConflictException) {
             withContext(NonCancellable) {
-                if (preparedLocalHandover) {
-                    cancelHandoverFallback()
-                    localOrchestrator.resumeAfterFailedHandover()
-                } else if (preparedRemoteHostId != null) {
-                    cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                if (!relaySwitched) {
+                    if (preparedLocalHandover) {
+                        cancelHandoverFallback()
+                        localOrchestrator.resumeAfterFailedHandover()
+                    } else if (preparedRemoteHostId != null) {
+                        cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                    }
+                    _hostStatus.value = prevStatus.copy(error = conflict.message)
                 }
             }
-            _hostStatus.value = prevStatus.copy(error = conflict.message)
             SuperSwitchHostResult.Failed(conflict.message ?: "Conflict", conflict.code)
         } catch (error: Exception) {
             withContext(NonCancellable) {
-                if (preparedLocalHandover) {
-                    cancelHandoverFallback()
-                    localOrchestrator.resumeAfterFailedHandover()
-                } else if (preparedRemoteHostId != null) {
-                    cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                if (!relaySwitched) {
+                    if (preparedLocalHandover) {
+                        cancelHandoverFallback()
+                        localOrchestrator.resumeAfterFailedHandover()
+                    } else if (preparedRemoteHostId != null) {
+                        cancelRemoteHandover(preparedRemoteHostId, preparedExpectedEpoch)
+                    }
+                    _hostStatus.value = prevStatus.copy(error = error.message)
                 }
             }
             logWarn("UnifiedSuperRuntime", "Failed to switch Super host", error)
-            _hostStatus.value = prevStatus.copy(error = error.message)
             SuperSwitchHostResult.Failed(error.message ?: "Failed to switch Super host")
         } finally {
             switchingInProgress.set(false)
@@ -714,7 +771,8 @@ class UnifiedSuperRuntime(
         }
 
         localOrchestrator.migrateIdentity(account.deviceId)
-        val meshUpgradeNotice = computeMeshUpgradeNotice(liveState, relayCaps)
+        val meshUpgradeNames = computeMeshUpgradeNames(liveState, relayCaps)
+        val meshUpgradeNotice = meshUpgradeNames?.let { formatMeshUpgradeNotice(it) }
 
         // 2. Linked, Relay online, but older Relay without super-host capability -> safe local fallback
         if (liveState == RelayLiveState.Online && relayCaps.isNotEmpty() && CAPABILITY_SUPER_HOST !in relayCaps) {
@@ -722,6 +780,7 @@ class UnifiedSuperRuntime(
             remoteClient.clearHostBinding()
             pendingImportRetry = false
             importRetryCount = 0
+            lastImportError = null
             importedEpoch = 0L
             appliedEpoch = 0L
             appliedSnapshotRevision = 0L
@@ -736,6 +795,8 @@ class UnifiedSuperRuntime(
                 hostPlatform = localPlatform,
                 hostOnline = true,
                 notice = meshUpgradeNotice,
+                noticeKind = if (meshUpgradeNames != null) SuperHostNoticeKind.MESH_UPGRADE else null,
+                noticeArg = meshUpgradeNames,
             )
             return@withLock null
         }
@@ -760,6 +821,7 @@ class UnifiedSuperRuntime(
             remoteClient.clearHostBinding()
             pendingImportRetry = false
             importRetryCount = 0
+            lastImportError = null
             importedEpoch = 0L
             if (appliedAccountId == account.accountId && appliedEpoch > 0L && liveState == RelayLiveState.Online) {
                 appliedEpoch = 0L
@@ -776,6 +838,8 @@ class UnifiedSuperRuntime(
                 hostPlatform = localPlatform,
                 hostOnline = true,
                 notice = meshUpgradeNotice,
+                noticeKind = if (meshUpgradeNames != null) SuperHostNoticeKind.MESH_UPGRADE else null,
+                noticeArg = meshUpgradeNames,
             )
             return@withLock null
         }
@@ -811,6 +875,7 @@ class UnifiedSuperRuntime(
                         importedEpoch = superHost.epoch
                         pendingImportRetry = false
                         importRetryCount = 0
+                        lastImportError = null
                         importRetryJob?.cancel()
                         importRetryJob = null
                         persistHostState()
@@ -818,6 +883,7 @@ class UnifiedSuperRuntime(
                         throw cancelled
                     } catch (error: Exception) {
                         logWarn("UnifiedSuperRuntime", "Failed to pull Super snapshot before becoming host", error)
+                        lastImportError = error.message?.takeIf { it.isNotBlank() } ?: "Failed to sync Super snapshot"
                         pendingImportRetry = true
                         scheduleImportRetry()
                     }
@@ -825,11 +891,13 @@ class UnifiedSuperRuntime(
             } else {
                 importedEpoch = superHost.epoch
                 importRetryCount = 0
+                lastImportError = null
                 importRetryJob?.cancel()
                 importRetryJob = null
             }
             if (pendingImportRetry) {
                 localOrchestrator.setHostActive(false)
+                val retriesExhausted = importRetryCount >= MAX_IMPORT_RETRIES
                 _hostStatus.value = SuperHostStatus(
                     mode = SuperHostMode.HANDOVER_SWITCHING,
                     selfDeviceId = account.deviceId,
@@ -839,11 +907,34 @@ class UnifiedSuperRuntime(
                     epoch = superHost.epoch,
                     hostOnline = liveState == RelayLiveState.Online,
                     lastSyncedAt = superHost.snapshotUpdatedAt ?: _hostStatus.value.lastSyncedAt,
-                    notice = "正在同步 Sora 状态快照…",
+                    notice = if (retriesExhausted) {
+                        lastImportError ?: "Failed to sync Sora snapshot after retries"
+                    } else {
+                        "正在同步 Sora 状态快照…"
+                    },
+                    noticeKind = if (retriesExhausted) SuperHostNoticeKind.SYNC_FAILED else SuperHostNoticeKind.SYNCING_SNAPSHOT,
+                    noticeArg = if (retriesExhausted) lastImportError else null,
+                    error = if (retriesExhausted) lastImportError else null,
                 )
                 return@withLock fallbackNotice
             }
             localOrchestrator.setHostActive(true)
+            val prevStatus = _hostStatus.value
+            val preservedFallback = if (
+                prevStatus.mode == SuperHostMode.LOCAL_HOST &&
+                prevStatus.epoch == superHost.epoch &&
+                prevStatus.noticeKind == SuperHostNoticeKind.MODEL_FALLBACK
+            ) {
+                prevStatus.noticeArg ?: prevStatus.notice
+            } else {
+                null
+            }
+            val (nextNotice, nextNoticeKind, nextNoticeArg) = when {
+                fallbackNotice != null -> Triple(fallbackNotice, SuperHostNoticeKind.MODEL_FALLBACK, fallbackNotice)
+                meshUpgradeNames != null -> Triple(meshUpgradeNotice, SuperHostNoticeKind.MESH_UPGRADE, meshUpgradeNames)
+                preservedFallback != null -> Triple(preservedFallback, SuperHostNoticeKind.MODEL_FALLBACK, preservedFallback)
+                else -> Triple(null, null, null)
+            }
             _hostStatus.value = SuperHostStatus(
                 mode = SuperHostMode.LOCAL_HOST,
                 selfDeviceId = account.deviceId,
@@ -853,7 +944,9 @@ class UnifiedSuperRuntime(
                 epoch = superHost.epoch,
                 hostOnline = true,
                 lastSyncedAt = superHost.snapshotUpdatedAt ?: System.currentTimeMillis(),
-                notice = fallbackNotice ?: meshUpgradeNotice ?: _hostStatus.value.notice,
+                notice = nextNotice,
+                noticeKind = nextNoticeKind,
+                noticeArg = nextNoticeArg,
             )
             // If Relay does not have a snapshot yet, push initial snapshot once after import succeeds.
             if (!pendingImportRetry &&
@@ -869,12 +962,14 @@ class UnifiedSuperRuntime(
         // 5. Another device is the designated Super Host -> Demote local & act as Remote Client!
         cancelHandoverFallback()
         if (localOrchestrator.isHostActive()) {
+            localOrchestrator.abortSuper()
             localOrchestrator.setHostActive(false)
             localOrchestrator.disableSuperTimers()
             remoteSuperServer.notifyHostDemoted()
         }
         pendingImportRetry = false
         importRetryCount = 0
+        lastImportError = null
         importRetryJob?.cancel()
         importRetryJob = null
         importedEpoch = 0L
@@ -900,6 +995,8 @@ class UnifiedSuperRuntime(
                     hostOnline = true,
                     lastSyncedAt = remoteClient.lastSyncedAt.value ?: superHost.snapshotUpdatedAt,
                     notice = meshUpgradeNotice,
+                    noticeKind = if (meshUpgradeNames != null) SuperHostNoticeKind.MESH_UPGRADE else null,
+                    noticeArg = meshUpgradeNames,
                 )
                 return@withLock null
             }
@@ -927,13 +1024,29 @@ class UnifiedSuperRuntime(
             hostOnline = false,
             lastSyncedAt = remoteClient.lastSyncedAt.value ?: superHost.snapshotUpdatedAt,
             notice = meshUpgradeNotice,
+            noticeKind = if (meshUpgradeNames != null) SuperHostNoticeKind.MESH_UPGRADE else null,
+            noticeArg = meshUpgradeNames,
         )
         null
     }
 
     private fun scheduleImportRetry() {
         if (importRetryJob?.isActive == true) return
-        if (importRetryCount >= MAX_IMPORT_RETRIES) return
+        if (importRetryCount >= MAX_IMPORT_RETRIES) {
+            _hostStatus.update { cur ->
+                if (cur.mode == SuperHostMode.HANDOVER_SWITCHING && pendingImportRetry) {
+                    cur.copy(
+                        notice = lastImportError ?: "Failed to sync Sora snapshot after retries",
+                        noticeKind = SuperHostNoticeKind.SYNC_FAILED,
+                        noticeArg = lastImportError,
+                        error = lastImportError,
+                    )
+                } else {
+                    cur
+                }
+            }
+            return
+        }
         val delayMs = (IMPORT_RETRY_DELAY_MS * (1L shl importRetryCount.coerceAtMost(4)))
             .coerceAtMost(MAX_IMPORT_RETRY_DELAY_MS)
         importRetryCount += 1
@@ -1025,14 +1138,16 @@ class UnifiedSuperRuntime(
         }
     }
 
-    private fun computeMeshUpgradeNotice(liveState: RelayLiveState, relayCaps: List<String>): String? {
+    private fun computeMeshUpgradeNames(liveState: RelayLiveState, relayCaps: List<String>): String? {
         if (liveState != RelayLiveState.Online || CAPABILITY_MESH_V2 !in relayCaps) return null
         val outdated = relayLive.devices.value
             .filter { it.online && CAPABILITY_REMOTE_BOT in it.capabilities && CAPABILITY_MESH_V2 !in it.capabilities }
         if (outdated.isEmpty()) return null
-        val names = outdated.joinToString("、") { it.name.ifBlank { it.deviceId } }
-        return "以下在线设备版本较旧，建议升级以获得完整多端同步：$names"
+        return outdated.joinToString(", ") { it.name.ifBlank { it.deviceId } }
     }
+
+    private fun formatMeshUpgradeNotice(names: String): String =
+        "以下在线设备版本较旧，建议升级以获得完整多端同步：$names"
 
     companion object {
         private const val CAPABILITY_REMOTE_BOT = "remote-bot"

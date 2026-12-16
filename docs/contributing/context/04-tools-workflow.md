@@ -20,22 +20,24 @@ flowchart TB
 
 | 工具组 | 关键约束 |
 |---|---|
-| goal | 变更要带当前 `id`/`revision`；create/edit/pause/resume 需要用户直接请求 |
-| job | `job_output` 只返回上次读取后的增量；完成后会注入提醒 |
-| timer | 绑定当前会话；`once` 需要日期时间，`cron` 需要五段表达式 |
+| `goal` | 按 `action` 统一：`get / create / edit / pause / resume / complete / blocked`；`complete` 支持 `summary` |
+| `job` | `bash(run_in_background=true)` 启动，再用 `job(action=output|list|kill)` 查询/停止；`wait=true` 响应 `RunSignal` 中断 |
+| `timer` | 按 `action` 统一：`list / create / update / delete` |
+| `bot` / `group` | `bot(action=inspect)` / `group(action=inspect)` 默认单条预览上限 `maxChars=1500`；`group` 与 `<available_groups>` 仅在有启用群组时注入 |
 | miniapp | 先写草稿目录，再 `miniapp_load`；`miniapp_edit` 只改数据层 |
-| tool_search | 延迟工具先搜后调；未知名称直接失败 |
+| tool_search | 延迟工具先搜后调；未知名称直接失败；`supportsPlugins = false` 时仅展示 MCP 描述 |
 
 ## 本文件工具
 
 | 工具 | 用途 | 定义位置 |
 |---|---|---|
-| `get_goal` / `create_goal` / `update_goal` | 会话目标 | `GoalTools.kt:65` |
-| `job_start` / `job_output` / `job_list` / `job_kill` | 后台 shell 任务 | `JobTools.kt:61` |
-| `timer_create` / `timer_list` / `timer_update` / `timer_delete` | 定时提醒 | `TimerTools.kt:84` |
-| `todo_write` | 会话任务清单 | `TodoTools.kt:58` |
+| `goal` | 会话目标与阶段控制 | `GoalTools.kt` |
+| `job` | 后台 shell 任务查询与终止 | `JobTools.kt` |
+| `timer` | 定时提醒管理 | `TimerTools.kt` |
+| `todo_write` | 会话任务清单 | `TodoTools.kt` |
+| `bot` / `group` | Sora 统筹跨端调度 | `BotOrchestrationTool.kt` / `GroupOrchestrationTool.kt` |
 | `miniapp_*` | 小程序草稿/安装/数据 | `MiniappTools.kt` |
-| `tool_search` / `tool_execute` | 发现并调用延迟工具 | `DeferredTools.kt:74` |
+| `tool_search` / `tool_execute` | 发现并调用延迟工具 | `DeferredTools.kt` |
 
 ## 目标、任务、后台
 

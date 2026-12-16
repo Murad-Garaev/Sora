@@ -1,6 +1,9 @@
 package io.github.sadami3066.sora.runtime
 
+import com.google.re2j.Pattern as Re2Pattern
+import com.google.re2j.PatternSyntaxException as Re2PatternSyntaxException
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
+import io.github.sadami3066.sora.sdk.agent.ToolExecutionMode
 import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
 import io.github.sadami3066.sora.sdk.ai.RunSignal
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
@@ -22,6 +25,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okio.BufferedSource
 import okio.FileMetadata
 import okio.FileSystem
 import okio.Path
@@ -35,16 +39,20 @@ private const val GREP_MAX_LIMIT = 500
 private const val FIND_DEFAULT_LIMIT = 200
 private const val FIND_MAX_LIMIT = 1000
 private const val MAX_SCAN_FILE_BYTES = 16L * 1024 * 1024
+private const val MAX_GREP_SINGLE_LINE_BYTES = 64 * 1024
 private const val MAX_GREP_LINE_CHARS = 500
 private const val MAX_GREP_CONTEXT_LINES = 20
 private const val MAX_WALK_FILES = 5000
 private const val MAX_FIND_VISITED = 10000
-private const val LINE_SIGNAL_CHECK_INTERVAL = 1024
-private const val REGEX_SIGNAL_CHECK_INTERVAL = 4096
-private const val MAX_REGEX_STEPS_PER_LINE = 2_000_000
+private const val LINE_SIGNAL_CHECK_INTERVAL = 512
 private const val BINARY_SNIFF_BYTES = 8192
+private const val GREP_NEWLINE_BYTE = '\n'.code.toByte()
+private const val GREP_TIMEOUT_MS = 15_000L
 private val VIRTUAL_ROOT_DIRS = setOf("/proc", "/sys", "/dev", "/acct")
 private val IGNORE_FILENAMES = listOf(".gitignore", ".ignore", ".fdignore")
+private const val LS_TOOL_GUIDELINE = "Use ls to inspect a single directory; use find to locate files recursively by name."
+private const val GREP_TOOL_GUIDELINE = "Use grep to search file contents instead of shell grep/rg; inspect truncated matches with read."
+private const val FIND_TOOL_GUIDELINE = "Use find to locate files by path or filename glob pattern instead of shell find."
 
 private val lsParameters: JsonObject = buildJsonObject {
     put("type", "object")
@@ -143,8 +151,9 @@ internal fun soraLsTool(
     parameters = lsParameters,
     label = "ls",
     promptSnippet = "List directory contents",
-    promptGuidelines = listOf(ABSOLUTE_PATH_GUIDELINE),
+    promptGuidelines = listOf(ABSOLUTE_PATH_GUIDELINE, LS_TOOL_GUIDELINE),
     prepareArguments = { args -> prepareAbsolutePathArg(args) },
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         runQueryTool {
@@ -202,11 +211,13 @@ internal fun soraLsTool(
     },
 )
 
-internal fun soraGrepTool(
+fun soraGrepTool(
     fs: FileSystem,
     maxScanFileBytes: Long = MAX_SCAN_FILE_BYTES,
     supportsRootAccess: Boolean = false,
     spillDir: File? = null,
+    timeoutMs: Long = GREP_TIMEOUT_MS,
+    clock: () -> Long = System::currentTimeMillis,
 ): CodingTool = CodingTool(
     name = "grep",
     description = if (supportsRootAccess) {
@@ -217,8 +228,9 @@ internal fun soraGrepTool(
     parameters = grepParameters,
     label = "grep",
     promptSnippet = "Search file contents",
-    promptGuidelines = listOf(ABSOLUTE_PATH_GUIDELINE),
+    promptGuidelines = listOf(ABSOLUTE_PATH_GUIDELINE, GREP_TOOL_GUIDELINE),
     prepareArguments = { args -> prepareAbsolutePathArg(args) },
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         runQueryTool {
@@ -231,12 +243,13 @@ internal fun soraGrepTool(
             val limit = (args.queryIntOrNull("limit") ?: GREP_DEFAULT_LIMIT).coerceIn(1, GREP_MAX_LIMIT)
             val resolved = resolveTargetPath(fs, pathStr.toPath(normalize = true))
                 ?: throw IllegalArgumentException("Path not found: $pathStr")
-            val matcher = buildPatternMatcher(pattern, ignoreCase, literal, signal)
+            val matcher = buildPatternMatcher(pattern, ignoreCase, literal)
             val fileFilter = globPattern?.let { buildPathGlobMatcher(it) }
             val prefix = pathStr.trimEnd('/')
             val outputLines = mutableListOf<String>()
+            val deadlineMs = clock() + timeoutMs.coerceAtLeast(1L)
+            val stats = GrepScanStats()
             var matchCount = 0
-            var skippedLargeFiles = 0
             var linesTruncated = false
             var walkedLimitReached = false
 
@@ -248,13 +261,17 @@ internal fun soraGrepTool(
                     maxFiles = MAX_WALK_FILES,
                     signal = signal,
                 ) { file, displayPath, meta ->
+                    if (clock() >= deadlineMs) {
+                        stats.timedOut = true
+                        return@walkFilesBounded false
+                    }
                     val relative = displayPath.removePrefix("$prefix/").removePrefix("/")
                     if (fileFilter != null && !fileFilter(relative) && !fileFilter(displayPath)) {
                         return@walkFilesBounded true
                     }
                     val size = meta.size
                     if (size != null && size > maxScanFileBytes) {
-                        skippedLargeFiles++
+                        stats.skippedOversizedFiles++
                         return@walkFilesBounded true
                     }
                     val scan = scanFileLines(
@@ -264,17 +281,20 @@ internal fun soraGrepTool(
                         matches = matcher,
                         contextLines = contextLines,
                         remaining = limit - matchCount,
+                        deadlineMs = deadlineMs,
+                        clock = clock,
                         signal = signal,
                         outputLines = outputLines,
+                        stats = stats,
                     )
                     matchCount += scan.matchesAdded
                     if (scan.linesTruncated) linesTruncated = true
-                    matchCount < limit
+                    !stats.timedOut && matchCount < limit
                 }
             } else {
                 val size = resolved.metadata.size
                 if (size != null && size > maxScanFileBytes) {
-                    skippedLargeFiles++
+                    stats.skippedOversizedFiles++
                 } else {
                     val scan = scanFileLines(
                         fs = fs,
@@ -283,20 +303,21 @@ internal fun soraGrepTool(
                         matches = matcher,
                         contextLines = contextLines,
                         remaining = limit,
+                        deadlineMs = deadlineMs,
+                        clock = clock,
                         signal = signal,
                         outputLines = outputLines,
+                        stats = stats,
                     )
                     matchCount += scan.matchesAdded
                     if (scan.linesTruncated) linesTruncated = true
                 }
             }
 
+            val diagNotes = stats.diagnosticNotes(maxScanFileBytes)
             if (matchCount == 0) {
                 val extra = buildList {
-                    if (skippedLargeFiles > 0) {
-                        val maxBytes = maxScanFileBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                        add("$skippedLargeFiles file(s) skipped: larger than ${formatSize(maxBytes)}")
-                    }
+                    addAll(diagNotes)
                     if (walkedLimitReached) add("stopped after $MAX_WALK_FILES files; narrow the search path")
                 }
                 val text = if (extra.isEmpty()) "No matches found" else "No matches found (${extra.joinToString("; ")})"
@@ -309,6 +330,7 @@ internal fun soraGrepTool(
                 val notices = mutableListOf<String>()
                 if (matchLimitReached) notices += "$limit matches limit reached. Use limit=${(limit * 2).coerceAtMost(GREP_MAX_LIMIT)} for more, or refine pattern"
                 if (walkedLimitReached) notices += "Scanned max $MAX_WALK_FILES files; narrow path to search deeper"
+                notices.addAll(diagNotes)
                 if (truncation.truncated) notices += "${formatSize(DEFAULT_MAX_BYTES)} limit reached"
                 if (spillPath != null) notices += "Full output: $spillPath"
                 if (linesTruncated) notices += "Some lines truncated to $MAX_GREP_LINE_CHARS chars. Use read to inspect full lines"
@@ -316,6 +338,10 @@ internal fun soraGrepTool(
                 val details = buildJsonObject {
                     if (matchLimitReached) put("matchLimitReached", limit)
                     if (linesTruncated) put("linesTruncated", true)
+                    if (stats.skippedLongLines > 0) put("skippedLongLines", stats.skippedLongLines)
+                    if (stats.skippedBinaryFiles > 0) put("skippedBinaryFiles", stats.skippedBinaryFiles)
+                    if (stats.unreadableFiles > 0) put("unreadableFiles", stats.unreadableFiles)
+                    if (stats.timedOut) put("timedOut", true)
                     spillPath?.let { put("fullOutputPath", it) }
                     if (truncation.truncated) {
                         putJsonObject("truncation") {
@@ -344,8 +370,9 @@ internal fun soraFindTool(
     parameters = findParameters,
     label = "find",
     promptSnippet = "Find files by pattern",
-    promptGuidelines = listOf(ABSOLUTE_PATH_GUIDELINE),
+    promptGuidelines = listOf(ABSOLUTE_PATH_GUIDELINE, FIND_TOOL_GUIDELINE),
     prepareArguments = { args -> prepareAbsolutePathArg(args) },
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         runQueryTool {
@@ -569,7 +596,72 @@ private fun isPathIgnored(rules: List<IgnoreRule>, relativePath: String, isDirec
     return false
 }
 
+private class GrepScanStats(
+    var scannedFiles: Int = 0,
+    var skippedBinaryFiles: Int = 0,
+    var skippedOversizedFiles: Int = 0,
+    var skippedLongLines: Int = 0,
+    var unreadableFiles: Int = 0,
+    var timedOut: Boolean = false,
+) {
+    fun diagnosticNotes(maxScanFileBytes: Long): List<String> = buildList {
+        if (timedOut) {
+            add("search timed out after ${GREP_TIMEOUT_MS / 1000}s across $scannedFiles file(s); narrow the path or glob")
+        }
+        if (skippedOversizedFiles > 0) {
+            val maxBytes = maxScanFileBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            add("$skippedOversizedFiles file(s) skipped: larger than ${formatSize(maxBytes)}")
+        }
+        if (skippedLongLines > 0) {
+            add("$skippedLongLines line(s) skipped: longer than ${formatSize(MAX_GREP_SINGLE_LINE_BYTES)}")
+        }
+        if (skippedBinaryFiles > 0) {
+            add("$skippedBinaryFiles binary file(s) skipped")
+        }
+        if (unreadableFiles > 0) {
+            add("$unreadableFiles unreadable file(s) skipped")
+        }
+    }
+}
+
 private class ScanOutcome(val matchesAdded: Int, val linesTruncated: Boolean)
+
+private sealed interface BoundedLine {
+    class Text(val value: String) : BoundedLine
+    data object TooLong : BoundedLine
+    data object Binary : BoundedLine
+}
+
+// Cap single-line buffering at 64KB before regex matching; Android ICU JNI crashes when handed huge lines via CharSequence.
+private fun readBoundedLine(source: BufferedSource): BoundedLine? {
+    if (source.exhausted()) return null
+    val window = MAX_GREP_SINGLE_LINE_BYTES.toLong()
+    val newlineIndex = source.indexOf(GREP_NEWLINE_BYTE, 0L, window + 1L)
+    if (newlineIndex in 0L..window) {
+        val bytes = source.readByteArray(newlineIndex)
+        source.skip(1L)
+        if (bytes.any { it == 0.toByte() }) return BoundedLine.Binary
+        return BoundedLine.Text(bytes.decodeToString().removeSuffix("\r"))
+    }
+    if (source.buffer.size <= window) {
+        val bytes = source.readByteArray(source.buffer.size)
+        if (bytes.any { it == 0.toByte() }) return BoundedLine.Binary
+        return BoundedLine.Text(bytes.decodeToString().removeSuffix("\r"))
+    }
+    val head = source.readByteArray(window)
+    if (head.any { it == 0.toByte() }) return BoundedLine.Binary
+    while (!source.exhausted()) {
+        val nl = source.indexOf(GREP_NEWLINE_BYTE, 0L, window)
+        if (nl >= 0L) {
+            source.skip(nl + 1L)
+            break
+        }
+        val chunk = minOf(source.buffer.size, window)
+        if (chunk <= 0L) break
+        source.skip(chunk)
+    }
+    return BoundedLine.TooLong
+}
 
 private suspend fun scanFileLines(
     fs: FileSystem,
@@ -578,11 +670,23 @@ private suspend fun scanFileLines(
     matches: (String) -> Boolean,
     contextLines: Int,
     remaining: Int,
+    deadlineMs: Long,
+    clock: () -> Long,
     signal: RunSignal?,
     outputLines: MutableList<String>,
+    stats: GrepScanStats,
 ): ScanOutcome {
     if (remaining <= 0) return ScanOutcome(0, false)
-    val source = runCatching { fs.source(file).buffer() }.getOrNull() ?: return ScanOutcome(0, false)
+    val source = try {
+        fs.source(file).buffer()
+    } catch (aborted: RequestAbortedException) {
+        throw aborted
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        stats.unreadableFiles++
+        return ScanOutcome(0, false)
+    }
     val startOutputSize = outputLines.size
     val ring = ArrayDeque<Pair<Int, String>>()
     var afterRemaining = 0
@@ -590,6 +694,7 @@ private suspend fun scanFileLines(
     var added = 0
     var linesTruncated = false
     var binary = false
+    var fileSkippedLongLines = 0
     try {
         val peek = source.peek()
         peek.request(BINARY_SNIFF_BYTES.toLong())
@@ -597,18 +702,32 @@ private suspend fun scanFileLines(
         val sniffLimit = minOf(sniffBuffer.size, BINARY_SNIFF_BYTES.toLong())
         for (i in 0L until sniffLimit) {
             if (sniffBuffer[i] == 0.toByte()) {
+                stats.skippedBinaryFiles++
                 return ScanOutcome(0, false)
             }
         }
         var lineNumber = 0
         while (true) {
-            val raw = source.readUtf8Line() ?: break
+            val bounded = readBoundedLine(source) ?: break
             lineNumber++
-            if (lineNumber % LINE_SIGNAL_CHECK_INTERVAL == 0) signal?.throwIfAborted()
-            val line = raw.removeSuffix("\r")
-            if (line.indexOf('\u0000') >= 0) {
-                binary = true
-                break
+            if (lineNumber % LINE_SIGNAL_CHECK_INTERVAL == 0) {
+                signal?.throwIfAborted()
+                if (clock() >= deadlineMs) {
+                    stats.timedOut = true
+                    break
+                }
+            }
+            val line = when (bounded) {
+                BoundedLine.Binary -> {
+                    binary = true
+                    break
+                }
+                BoundedLine.TooLong -> {
+                    fileSkippedLongLines++
+                    afterRemaining = 0
+                    continue
+                }
+                is BoundedLine.Text -> bounded.value
             }
             val hit = if (added < remaining) matches(line) else false
             if (contextLines == 0) {
@@ -654,14 +773,18 @@ private suspend fun scanFileLines(
         throw cancelled
     } catch (_: IOException) {
         while (outputLines.size > startOutputSize) outputLines.removeAt(outputLines.size - 1)
+        stats.unreadableFiles++
         return ScanOutcome(0, false)
     } finally {
         runCatching { source.close() }
     }
     if (binary) {
         while (outputLines.size > startOutputSize) outputLines.removeAt(outputLines.size - 1)
+        stats.skippedBinaryFiles++
         return ScanOutcome(0, false)
     }
+    stats.scannedFiles++
+    stats.skippedLongLines += fileSkippedLongLines
     return ScanOutcome(added, linesTruncated)
 }
 
@@ -670,52 +793,27 @@ private fun truncateLineText(line: String): Pair<String, Boolean> {
     return line.take(MAX_GREP_LINE_CHARS) + "..." to true
 }
 
-private class RegexWorkLimitException : RuntimeException(
-    "Regex search exceeded backtracking limit; simplify pattern or set literal=true",
-)
-
-private class RegexStepCounter(var count: Int = 0)
-
-private class BoundedCharSequence(
-    private val delegate: CharSequence,
-    private val maxSteps: Int,
-    private val signal: RunSignal?,
-    private val counter: RegexStepCounter = RegexStepCounter(),
-) : CharSequence {
-    override val length: Int
-        get() = delegate.length
-
-    override fun get(index: Int): Char {
-        counter.count += 1
-        if (counter.count % REGEX_SIGNAL_CHECK_INTERVAL == 0) {
-            signal?.throwIfAborted()
-        }
-        if (counter.count > maxSteps) {
-            throw RegexWorkLimitException()
-        }
-        return delegate[index]
-    }
-
-    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
-        BoundedCharSequence(delegate.subSequence(startIndex, endIndex), maxSteps, signal, counter)
-}
+private fun isPureLiteralPattern(pattern: String): Boolean =
+    pattern.none { it in "\\.*+?()[]{}|^$" }
 
 private fun buildPatternMatcher(
     pattern: String,
     ignoreCase: Boolean,
     literal: Boolean,
-    signal: RunSignal?,
 ): (String) -> Boolean {
-    if (literal) {
+    if (literal || isPureLiteralPattern(pattern)) {
         return { line -> line.contains(pattern, ignoreCase = ignoreCase) }
     }
-    val options = if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
-    val regex = try {
-        Regex(pattern, options)
-    } catch (error: Exception) {
-        throw IllegalArgumentException("Invalid regex pattern: ${error.message}")
+    val flags = if (ignoreCase) Re2Pattern.CASE_INSENSITIVE else 0
+    val compiled = try {
+        Re2Pattern.compile(pattern, flags)
+    } catch (error: Re2PatternSyntaxException) {
+        throw IllegalArgumentException(
+            "Invalid regex pattern '$pattern': ${error.message}. Set literal=true for literal string search.",
+        )
     }
-    return { line -> regex.containsMatchIn(BoundedCharSequence(line, MAX_REGEX_STEPS_PER_LINE, signal)) }
+    val matcher = compiled.matcher("")
+    return { line -> matcher.reset(line).find() }
 }
 
 private fun buildPathGlobMatcher(pattern: String): (String) -> Boolean {
@@ -754,7 +852,35 @@ private fun simpleGlobToRegex(glob: String): String {
                 sb.append("[^/]")
                 i++
             }
-            ch in ".^$+{}[]()|\\" -> {
+            ch == '[' -> {
+                val close = findCharClassClose(glob, i + 1)
+                if (close < 0) {
+                    sb.append("\\[")
+                    i++
+                } else {
+                    var content = glob.substring(i + 1, close)
+                    if (content.startsWith("!")) content = "^" + content.substring(1)
+                    sb.append('[').append(content).append(']')
+                    i = close + 1
+                }
+            }
+            ch == '{' -> {
+                val close = findBraceClose(glob, i + 1)
+                if (close < 0) {
+                    sb.append("\\{")
+                    i++
+                } else {
+                    val alternatives = splitBraceAlternatives(glob.substring(i + 1, close))
+                    sb.append("(?:")
+                    alternatives.forEachIndexed { idx, part ->
+                        if (idx > 0) sb.append('|')
+                        sb.append(simpleGlobToRegex(part))
+                    }
+                    sb.append(')')
+                    i = close + 1
+                }
+            }
+            ch in ".^$+()|\\" -> {
                 sb.append('\\').append(ch)
                 i++
             }
@@ -765,6 +891,81 @@ private fun simpleGlobToRegex(glob: String): String {
         }
     }
     return sb.toString()
+}
+
+private fun findCharClassClose(glob: String, start: Int): Int {
+    var i = start
+    if (i < glob.length && (glob[i] == '!' || glob[i] == '^')) i++
+    if (i < glob.length && glob[i] == ']') i++
+    while (i < glob.length) {
+        if (glob[i] == '\\' && i + 1 < glob.length) {
+            i += 2
+            continue
+        }
+        if (glob[i] == ']') return i
+        i++
+    }
+    return -1
+}
+
+private fun findBraceClose(glob: String, start: Int): Int {
+    var depth = 1
+    var i = start
+    while (i < glob.length) {
+        when (glob[i]) {
+            '\\' -> i += 2
+            '{' -> {
+                depth++
+                i++
+            }
+            '}' -> {
+                depth--
+                if (depth == 0) return i
+                i++
+            }
+            else -> i++
+        }
+    }
+    return -1
+}
+
+private fun splitBraceAlternatives(body: String): List<String> {
+    val parts = mutableListOf<String>()
+    var braceDepth = 0
+    var bracketDepth = 0
+    var start = 0
+    var i = 0
+    while (i < body.length) {
+        when (body[i]) {
+            '\\' -> i += 2
+            '[' -> {
+                bracketDepth++
+                i++
+            }
+            ']' -> {
+                if (bracketDepth > 0) bracketDepth--
+                i++
+            }
+            '{' -> {
+                if (bracketDepth == 0) braceDepth++
+                i++
+            }
+            '}' -> {
+                if (bracketDepth == 0 && braceDepth > 0) braceDepth--
+                i++
+            }
+            ',' -> {
+                if (braceDepth == 0 && bracketDepth == 0) {
+                    parts += body.substring(start, i)
+                    start = i + 1
+                }
+                i++
+            }
+            else -> i++
+        }
+    }
+    parts += body.substring(start)
+    return parts
 }
 
 private fun JsonObject.queryStringOrNull(name: String): String? =

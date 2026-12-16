@@ -63,6 +63,17 @@ val useLocalSdk = providers.gradleProperty("sora.localSdk").orNull == "true" ||
 if (useLocalSdk) {
     val sdkDir = file("../Sora-KotlinSDK")
     if (sdkDir.isDirectory) {
-        includeBuild(sdkDir)
+        includeBuild(sdkDir) {
+            dependencySubstitution {
+                for (module in listOf("pi-ai", "pi-agent", "pi-coding-agent", "pi-mcp")) {
+                    substitute(module("io.github.sadami3066.sora.sdk:$module"))
+                        .using(project(":$module"))
+                    substitute(module("io.github.sadami3066.sora.sdk:$module-jvm"))
+                        .using(project(":$module"))
+                    substitute(module("io.github.sadami3066.sora.sdk:$module-android"))
+                        .using(project(":$module"))
+                }
+            }
+        }
     }
 }

@@ -16,7 +16,27 @@ import type {
   HostMemoryEntityDetailDto,
   HostMemoryFullSnapshotResponse,
 } from "../../api/types";
-import { useI18n } from "../../i18n";
+import { useI18n, type I18nKey } from "../../i18n";
+
+const BUILTIN_TITLE_KEYS: Record<string, I18nKey> = {
+  self_profile: "memory.builtin.self_profile.title",
+  communication_style: "memory.builtin.communication_style.title",
+  preferences_boundaries: "memory.builtin.preferences_boundaries.title",
+  life_rhythm_health: "memory.builtin.life_rhythm_health.title",
+  work_study: "memory.builtin.work_study.title",
+  relationships: "memory.builtin.relationships.title",
+  active_threads: "memory.builtin.active_threads.title",
+};
+
+const BUILTIN_PURPOSE_KEYS: Record<string, I18nKey> = {
+  self_profile: "memory.builtin.self_profile.purpose",
+  communication_style: "memory.builtin.communication_style.purpose",
+  preferences_boundaries: "memory.builtin.preferences_boundaries.purpose",
+  life_rhythm_health: "memory.builtin.life_rhythm_health.purpose",
+  work_study: "memory.builtin.work_study.purpose",
+  relationships: "memory.builtin.relationships.purpose",
+  active_threads: "memory.builtin.active_threads.purpose",
+};
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { BrandIcon } from "../shared/BrandAssets";
@@ -409,13 +429,18 @@ export function MemorySettings() {
             />
           ) : (
             <div className="space-y-2">
-              {snapshot?.blocks.map((block) => (
+              {snapshot?.blocks.map((block) => {
+                const titleKey = BUILTIN_TITLE_KEYS[block.slug];
+                const purposeKey = BUILTIN_PURPOSE_KEYS[block.slug];
+                const displayTitle = titleKey ? t(titleKey) : block.title;
+                const displayPurpose = purposeKey ? t(purposeKey) : block.purpose;
+                return (
                 <Card key={block.id} className="space-y-2 p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[13.5px] font-semibold" style={{ color: "var(--pi-ink)" }}>
-                          {block.title}
+                          {displayTitle}
                         </span>
                         <MetaLine
                           items={[
@@ -433,9 +458,9 @@ export function MemorySettings() {
                           </span>
                         )}
                       </div>
-                      {block.purpose && (
+                      {displayPurpose && (
                         <div className="text-[12px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-                          {block.purpose}
+                          {displayPurpose}
                         </div>
                       )}
                     </div>
@@ -462,15 +487,15 @@ export function MemorySettings() {
                         size="sm"
                         onClick={() => {
                           setEditingBlock(block);
-                          setBlockTitle(block.title);
-                          setBlockPurpose(block.purpose);
+                          setBlockTitle(displayTitle);
+                          setBlockPurpose(displayPurpose);
                           setBlockContent(block.content);
                           setBlockDomain(block.domain);
                         }}
                       >
                         {t("common.edit")}
                       </Button>
-                      {block.owner !== "SYSTEM" && (
+                      {block.owner !== "BUILTIN" && (
                         <IconButton
                           size="sm"
                           label={t("common.delete")}
@@ -493,7 +518,8 @@ export function MemorySettings() {
                     </div>
                   )}
                 </Card>
-              ))}
+                );
+              })}
             </div>
           )}
         </TabsContent>

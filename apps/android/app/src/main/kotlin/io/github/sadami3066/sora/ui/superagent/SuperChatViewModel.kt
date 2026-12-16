@@ -24,6 +24,7 @@ import io.github.sadami3066.sora.runtime.DispatchedCardRef
 import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelOption
 import io.github.sadami3066.sora.runtime.PendingQuestion
+import io.github.sadami3066.sora.runtime.ProjectGroup
 import io.github.sadami3066.sora.runtime.ProviderDirectory
 import io.github.sadami3066.sora.runtime.ProviderSummary
 import io.github.sadami3066.sora.runtime.QuestionAnswer
@@ -39,6 +40,8 @@ import io.github.sadami3066.sora.runtime.ToolResultPayload
 import io.github.sadami3066.sora.runtime.ToolTrace
 import io.github.sadami3066.sora.runtime.isActive
 import io.github.sadami3066.sora.runtime.resolveThinkingLevel
+import io.github.sadami3066.sora.ui.common.isBlueprintGrouped
+import io.github.sadami3066.sora.ui.common.normalizedGroupedBotKeys
 import io.github.sadami3066.sora.ui.common.chat.PresentedCardRef
 import io.github.sadami3066.sora.ui.common.chat.PresentedItemType
 import io.github.sadami3066.sora.ui.common.chat.QuotedMessage
@@ -114,6 +117,7 @@ internal class SuperChatViewModel(
         ImageNormalizer.normalize(file, mime)
     },
     private val switchSuperHost: (suspend (targetDeviceId: String, abortIfBusy: Boolean) -> SuperSwitchHostResult)? = null,
+    private val groupsFlow: StateFlow<List<ProjectGroup>> = MutableStateFlow(emptyList()),
 ) {
     private val draftState = MutableStateFlow(SuperComposerDraftState())
     private val expandedStepIds = MutableStateFlow<Set<Long>>(emptySet())
@@ -145,8 +149,9 @@ internal class SuperChatViewModel(
             modelRefreshTick,
             superRuntime.hostStatus,
             remoteCatalog,
-        ) { expanded, tick, hostStatus, catalog ->
-            UiExtras(expanded, tick, hostStatus, catalog)
+            groupsFlow,
+        ) { expanded, tick, hostStatus, catalog, groups ->
+            UiExtras(expanded, tick, hostStatus, catalog, groups)
         },
     ) { thread, dispatchPair, blueprints, draft, extras ->
         buildUiState(
@@ -158,6 +163,7 @@ internal class SuperChatViewModel(
             expanded = extras.expanded,
             hostStatus = extras.hostStatus,
             remoteCatalog = extras.remoteCatalog,
+            groups = extras.groups,
         )
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, SuperChatUiState())
 
@@ -166,6 +172,7 @@ internal class SuperChatViewModel(
         val tick: Long,
         val hostStatus: SuperHostStatus,
         val remoteCatalog: SuperModelCatalog?,
+        val groups: List<ProjectGroup>,
     )
 
     fun updateStrings(next: ConversationStrings) {
@@ -173,10 +180,20 @@ internal class SuperChatViewModel(
     }
 
     fun refreshModelCatalog() {
+        if (superRuntime.hostStatus.value.mode == SuperHostMode.REMOTE_CLIENT) {
+            scope.launch {
+                runCatching { superRuntime.listSuperModels() }.getOrNull()?.let { catalog ->
+                    remoteCatalog.value = catalog
+                }
+            }
+        }
         modelRefreshTick.update { it + 1L }
     }
 
     fun configuredProviders(): List<ProviderSummary> {
+        if (state.value.hostStatus.mode == SuperHostMode.REMOTE_CLIENT) {
+            return remoteCatalog.value?.providers.orEmpty()
+        }
         val configured = configuredProviderIds()
         return providers.summaries.filter { it.id in configured }
     }
@@ -234,6 +251,11 @@ internal class SuperChatViewModel(
         if (!snapshot.thread.ready || draft.importingAttachment) return false
         val clean = rawText.trim()
         if (clean.isEmpty() && draft.attachments.isEmpty()) return false
+        if (clean == "/compact" && draft.attachments.isEmpty()) {
+            draftState.update { it.copy(input = "", localError = null) }
+            compact()
+            return true
+        }
         val allAttachments = draft.attachments
         val quote = draft.quote
         val imageRefs = allAttachments.filter { it.kind == AttachmentKind.IMAGE }
@@ -308,6 +330,12 @@ internal class SuperChatViewModel(
     fun retryHostConnection() {
         launchAction(strings.requestFailed) {
             superRuntime.retryHostConnection()
+        }
+    }
+
+    fun forceTakeoverWithoutSnapshot() {
+        launchAction(strings.requestFailed) {
+            superRuntime.forceTakeoverWithoutSnapshot()
         }
     }
 
@@ -408,7 +436,7 @@ internal class SuperChatViewModel(
     fun setProvider(providerId: String) {
         val thread = superRuntime.threadState.value
         if (providerId == thread.providerId) return
-        val options = providers.models(providerId)
+        val options = remoteCatalog.value?.modelsByProvider?.get(providerId) ?: providers.models(providerId)
         val target = options.firstOrNull { it.id == thread.modelId } ?: options.firstOrNull() ?: return
         val thinking = target.thinkingLevels.resolveThinkingLevel(thread.thinkingLevel)
         launchAction(strings.switchModelFailed) {
@@ -418,7 +446,7 @@ internal class SuperChatViewModel(
 
     fun setModel(modelId: String) {
         val thread = superRuntime.threadState.value
-        val options = providers.models(thread.providerId)
+        val options = remoteCatalog.value?.modelsByProvider?.get(thread.providerId) ?: providers.models(thread.providerId)
         val target = options.firstOrNull { it.id == modelId } ?: return
         val providerId = thread.providerId.ifBlank { target.providerId }
         val thinking = target.thinkingLevels.resolveThinkingLevel(thread.thinkingLevel)
@@ -500,6 +528,7 @@ internal class SuperChatViewModel(
         expanded: Set<Long>,
         hostStatus: SuperHostStatus,
         remoteCatalog: SuperModelCatalog?,
+        groups: List<ProjectGroup>,
     ): SuperChatUiState {
         val displayMessages = applyExpandedStepOverrides(thread.messages, expanded)
         val mergedCards = mergePresentedCards(
@@ -516,13 +545,18 @@ internal class SuperChatViewModel(
         val thinkingLevels = models.firstOrNull { it.id == thread.modelId }?.thinkingLevels
             ?.takeIf { it.isNotEmpty() }
             ?: thread.thinkingLevels
+        val groupedKeys = normalizedGroupedBotKeys(groups, hostStatus.selfDeviceId)
+        val standaloneEnabledCount = blueprints.count {
+            it.enabledInSuper && !isBlueprintGrouped(it, groupedKeys, hostStatus.selfDeviceId)
+        }
+        val enabledGroupsCount = groups.count { it.enabledInSuper }
         return SuperChatUiState(
             thread = thread,
             hostStatus = hostStatus,
             messages = displayMessages,
             activeDispatches = activeDispatches,
             pendingBotQuestions = dispatchQuestions,
-            enabledTeamCount = blueprints.count { it.enabledInSuper },
+            enabledTeamCount = standaloneEnabledCount + enabledGroupsCount,
             presentedCards = mergedCards,
             draft = draft,
             models = models,

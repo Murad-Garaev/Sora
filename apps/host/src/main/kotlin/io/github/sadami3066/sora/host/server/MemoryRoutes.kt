@@ -2,6 +2,7 @@ package io.github.sadami3066.sora.host.server
 
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.runtime.MemoryBlockDraft
+import io.github.sadami3066.sora.runtime.MemoryBlockOwner
 import io.github.sadami3066.sora.runtime.MemoryBlockProposal
 import io.github.sadami3066.sora.runtime.MemoryBlockStatus
 import io.github.sadami3066.sora.runtime.MemoryDomains
@@ -15,6 +16,7 @@ import io.github.sadami3066.sora.runtime.MemoryProposalStatus
 import io.github.sadami3066.sora.runtime.MemoryRelationTypes
 import io.github.sadami3066.sora.runtime.MemorySettings
 import io.github.sadami3066.sora.runtime.memory.MemoryAccountSwitchMode
+import io.github.sadami3066.sora.runtime.memory.MemoryLimits
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -53,9 +55,9 @@ data class MemoryPreferencesDto(
     val hotModelId: String? = null,
     val coldProviderId: String? = null,
     val coldModelId: String? = null,
-    val hotIdleDebounceSeconds: Int = 60,
-    val coldConsolidationHours: Int = 12,
-    val injectionMaxChars: Int = 16_000,
+    val hotIdleDebounceSeconds: Int = MemorySettings.DEFAULT_HOT_IDLE_DEBOUNCE_SECONDS,
+    val coldConsolidationHours: Int = MemorySettings.DEFAULT_COLD_CONSOLIDATION_HOURS,
+    val injectionMaxChars: Int = MemorySettings.DEFAULT_INJECTION_MAX_CHARS,
     val profileBudgetChars: Int? = null,
     val relationsBudgetChars: Int? = null,
     val eventsBudgetChars: Int? = null,
@@ -215,7 +217,7 @@ internal fun Route.installMemoryRoutes(controller: SoraController) {
             return@post
         }
         controller.memoryStore.ensure()
-        val slug = slugify(title)
+        val slug = MemoryLimits.normalizeSlug(title)
         val created = controller.memoryStore.createBlock(
             MemoryBlockDraft(
                 slug = slug,
@@ -233,14 +235,25 @@ internal fun Route.installMemoryRoutes(controller: SoraController) {
         val id = call.parameters["id"].orEmpty()
         val req = call.receive<PatchMemoryBlockRequest>()
         controller.memoryStore.ensure()
+        val existing = controller.memoryStore.getBlockById(id)
+        if (existing == null) {
+            call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Memory block not found: $id"))
+            return@put
+        }
+        val requestedStatus = req.status?.let { MemoryBlockStatus.fromWire(it) }
+        if (existing.owner == MemoryBlockOwner.BUILTIN && requestedStatus != null && requestedStatus != MemoryBlockStatus.ACTIVE) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Built-in profile block cannot be archived"))
+            return@put
+        }
+        val isBuiltin = existing.owner == MemoryBlockOwner.BUILTIN
         val updated = controller.memoryStore.updateBlock(
             id = id,
-            title = req.title?.trim()?.takeIf { it.isNotEmpty() },
-            purpose = req.purpose?.trim(),
+            title = if (isBuiltin) null else req.title?.trim()?.takeIf { it.isNotEmpty() },
+            purpose = if (isBuiltin) null else req.purpose?.trim(),
             content = req.content,
-            domain = req.domain?.let { MemoryDomains.normalize(it) },
+            domain = if (isBuiltin) null else req.domain?.let { MemoryDomains.normalize(it) },
             pinned = req.pinned,
-            status = req.status?.let { MemoryBlockStatus.fromWire(it) },
+            status = if (isBuiltin) null else requestedStatus,
         )
         if (updated == null) {
             call.respond(HttpStatusCode.NotFound, ApiErrorResponse("Memory block not found: $id"))
@@ -537,7 +550,7 @@ internal fun Route.installMemoryRoutes(controller: SoraController) {
 
     post("/v1/memory/retry-pending") {
         controller.memoryStore.ensure()
-        controller.memoryAgentService.launchRetryPending()
+        controller.memoryAgentService.launchRetryPendingNow()
         call.respond(HttpStatusCode.Accepted, HealthResponse(ok = true))
     }
 
@@ -644,11 +657,3 @@ private fun MemoryBlockProposal.toDto(): MemoryProposalDto = MemoryProposalDto(
     status = status.wire,
     createdAt = createdAt,
 )
-
-private fun slugify(raw: String): String {
-    val cleaned = raw.lowercase()
-        .replace(Regex("[^a-z0-9]+"), "-")
-        .trim('-')
-        .take(36)
-    return if (cleaned.isNotEmpty()) cleaned else "block-${System.currentTimeMillis().toString(36)}"
-}

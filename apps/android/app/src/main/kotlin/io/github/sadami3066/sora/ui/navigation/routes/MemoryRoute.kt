@@ -318,15 +318,17 @@ internal fun MemoryRoute(
                             ),
                         )
                     } else {
+                        val existing = dependencies.memory.getBlockById(existingId)
+                        val isBuiltin = existing?.owner == MemoryBlockOwner.BUILTIN
                         dependencies.memory.updateBlock(
                             id = existingId,
-                            title = payload.title.takeIf { it.isNotBlank() },
-                            purpose = payload.purpose.takeIf { it.isNotBlank() },
+                            title = if (isBuiltin) null else payload.title.takeIf { it.isNotBlank() },
+                            purpose = if (isBuiltin) null else payload.purpose.takeIf { it.isNotBlank() },
                             content = payload.content,
-                            domain = nextDomain,
-                            sensitivity = nextSensitivity,
+                            domain = if (isBuiltin) null else nextDomain,
+                            sensitivity = if (isBuiltin) null else nextSensitivity,
                             pinned = payload.pinned,
-                            status = if (payload.archived) MemoryBlockStatus.ARCHIVED else MemoryBlockStatus.ACTIVE,
+                            status = if (isBuiltin) null else if (payload.archived) MemoryBlockStatus.ARCHIVED else MemoryBlockStatus.ACTIVE,
                         )
                     }
                 }.isSuccess

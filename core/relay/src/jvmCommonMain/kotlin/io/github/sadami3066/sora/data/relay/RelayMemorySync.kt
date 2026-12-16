@@ -1,5 +1,6 @@
 package io.github.sadami3066.sora.data.relay
 
+import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.memory.ConsolidationLeaseResult
 import io.github.sadami3066.sora.runtime.memory.MemoryAccountSwitchMode
 import io.github.sadami3066.sora.runtime.memory.MemoryConsolidationCoordinator
@@ -529,14 +530,36 @@ class RelayMemorySync(
             val stamp = if (batch.size < PUSH_BATCH_LIMIT && !hadRejected) pendingCompletionAt else null
             when (val res = client.push(account, batch, consolidationCompletedAt = stamp)) {
                 is RelayMemoryOutcome.Ok -> {
-                    if (stamp != null) pendingCompletionAt = null
                     val result = res.value
-                    memory.markPushAcked(accountKey, batch, result.lastConsolidationAt)
+                    val retryableIds = HashSet<String>()
+                    val permanentReasons = ArrayList<String>()
+                    result.rejected.forEach { item ->
+                        if (isRetryableRejectionReason(item.reason)) {
+                            retryableIds += item.opId
+                        } else {
+                            permanentReasons += "${item.opId}:${item.reason}"
+                        }
+                    }
+                    if (permanentReasons.isNotEmpty()) {
+                        logWarn(TAG, "dropping permanently rejected memory sync ops: ${permanentReasons.joinToString(", ")}")
+                    }
+                    val ackedBatch = if (retryableIds.isEmpty()) {
+                        batch
+                    } else {
+                        batch.filterNot { it.opId in retryableIds }
+                    }
+                    if (stamp != null && result.rejected.isEmpty()) {
+                        pendingCompletionAt = null
+                    }
+                    if (ackedBatch.isNotEmpty() || result.lastConsolidationAt != null) {
+                        memory.markPushAcked(accountKey, ackedBatch, result.lastConsolidationAt)
+                    }
                     if (result.rejected.isNotEmpty()) {
                         hadRejected = true
                         if (firstRejectedReason == null) {
                             firstRejectedReason = result.rejected.firstOrNull()?.reason
                         }
+                        if (retryableIds.isNotEmpty()) break
                     } else {
                         latestSettledVersion = versionBeforeCollect
                     }
@@ -605,6 +628,22 @@ class RelayMemorySync(
         )
     }
 
+    private fun isRetryableRejectionReason(reason: String): Boolean {
+        val clean = reason.trim().lowercase()
+        if (clean.isEmpty()) return false
+        return clean.contains("timeout") ||
+            clean.contains("rate_limit") ||
+            clean.contains("too_many_requests") ||
+            clean.contains("busy") ||
+            clean.contains("unavailable") ||
+            clean.contains("temporary") ||
+            clean.contains("retry") ||
+            clean.contains("conflict") ||
+            clean.contains("server_error") ||
+            clean.contains("internal") ||
+            clean.contains("storage")
+    }
+
     private fun accountKey(account: RelayAccount): String {
         val raw = account.origin.trimEnd('/')
         val normalized = runCatching { URI(raw).normalize().toString().trimEnd('/') }.getOrDefault(raw)
@@ -636,6 +675,7 @@ class RelayMemorySync(
     }
 
     companion object {
+        private const val TAG = "RelayMemorySync"
         private const val CAPABILITY_MEMORY_V3 = "memory-v3"
         private const val PULL_PAGE_LIMIT = 200
         private const val MAX_PULL_PAGES = 100

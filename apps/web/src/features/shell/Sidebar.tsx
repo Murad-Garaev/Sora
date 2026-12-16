@@ -15,6 +15,7 @@ import { useGroupStore } from "../../stores/groupStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useSuperStore } from "../../stores/superStore";
+import { useUpdateStore } from "../../stores/updateStore";
 import {
   ConfirmDialog,
   ContextMenu,
@@ -73,6 +74,35 @@ function saveStoredSidebarWidth(width: number): void {
   } catch {
     return;
   }
+}
+
+function SidebarUpdateBadge({ onOpenUpdates }: { onOpenUpdates: () => void }) {
+  const { t } = useI18n();
+  const status = useUpdateStore((s) => s.result?.status);
+  const latestVersion = useUpdateStore((s) => s.result?.latestVersion);
+  if (status !== "update_available") return null;
+  const versionLabel = latestVersion ? `v${latestVersion}` : "";
+  const titleText = t("about.updateAvailable", { version: latestVersion || "" });
+  return (
+    <button
+      type="button"
+      onClick={onOpenUpdates}
+      title={titleText}
+      aria-label={titleText}
+      className="flex h-7 shrink-0 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+      style={{
+        background: "var(--pi-accent-soft)",
+        color: "var(--pi-accent)",
+      }}
+    >
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-1.5 rounded-full"
+        style={{ background: "var(--pi-accent)" }}
+      />
+      {versionLabel && <span>{versionLabel}</span>}
+    </button>
+  );
 }
 
 export function Sidebar({
@@ -958,11 +988,11 @@ export function Sidebar({
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center px-2.5 py-2.5">
+            <div className="flex shrink-0 items-center gap-1 px-2.5 py-2.5">
               <button
                 type="button"
                 onClick={() => onOpenManagement("general")}
-                className="flex h-8 w-full items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
+                className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--pi-hover)]"
                 style={{
                   background: activeView === "management" ? "var(--pi-surface)" : "transparent",
                   boxShadow: activeView === "management" ? "var(--pi-pill-shadow)" : undefined,
@@ -972,6 +1002,7 @@ export function Sidebar({
                 <BrandIcon name="system/settings" size={15} />
                 <span className="truncate">{t("nav.settings")}</span>
               </button>
+              <SidebarUpdateBadge onOpenUpdates={() => onOpenManagement("diagnostics")} />
             </div>
           </div>
         )}

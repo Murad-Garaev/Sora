@@ -1,5 +1,6 @@
 package io.github.sadami3066.sora.data.update
 
+import io.github.sadami3066.sora.data.DownloadRouteSelector
 import io.github.sadami3066.sora.sdk.ai.http.HttpRequest
 import io.github.sadami3066.sora.sdk.ai.http.HttpTransport
 import java.io.File
@@ -56,6 +57,7 @@ class UpdateManager(
     private val scope: CoroutineScope,
     private val currentVersionName: String,
     private val onFailure: (String, Throwable) -> Unit = { _, _ -> },
+    private val routeSelector: DownloadRouteSelector? = null,
 ) {
     private val _ui = MutableStateFlow(UpdateUi())
     val ui: StateFlow<UpdateUi> = _ui.asStateFlow()
@@ -85,6 +87,27 @@ class UpdateManager(
             val snapshot = readSnapshot()
             val now = System.currentTimeMillis()
             if (!UpdatePolicy.shouldAutoCheck(now, snapshot.lastSuccessAt, snapshot.lastAttemptAt, checking || downloading)) {
+                return@launch
+            }
+            runCheck(showChecking = false)
+        }
+    }
+
+    fun onNetworkValidated() {
+        scope.launch {
+            hydrated.await()
+            val snapshot = readSnapshot()
+            val now = System.currentTimeMillis()
+            val lastFailed = _ui.value.phase is UpdatePhase.Failed
+            if (
+                !UpdatePolicy.shouldAutoCheckOnNetworkRestored(
+                    now = now,
+                    lastSuccessAt = snapshot.lastSuccessAt,
+                    lastAttemptAt = snapshot.lastAttemptAt,
+                    inFlight = checking || downloading,
+                    lastFailed = lastFailed,
+                )
+            ) {
                 return@launch
             }
             runCheck(showChecking = false)
@@ -251,39 +274,55 @@ class UpdateManager(
     }
 
     private suspend fun fetchLatest(): CheckOutcome {
-        val response = try {
-            transport.execute(
-                HttpRequest(
-                    method = "GET",
-                    url = UpdatePolicy.LATEST_URL,
-                    headers = UpdatePolicy.requestHeaders(),
-                    timeoutMs = FETCH_TIMEOUT_MS,
-                ),
-            )
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            return CheckOutcome.Failure(UpdateFailure.NETWORK)
+        val urls = routeSelector?.selectUrlsFor(UpdatePolicy.LATEST_URL) ?: listOf(UpdatePolicy.LATEST_URL)
+        var lastOutcome = CheckOutcome.Failure(UpdateFailure.NETWORK)
+        for (url in urls) {
+            val response = try {
+                transport.execute(
+                    HttpRequest(
+                        method = "GET",
+                        url = url,
+                        headers = UpdatePolicy.requestHeaders(),
+                        timeoutMs = FETCH_TIMEOUT_MS,
+                    ),
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                lastOutcome = CheckOutcome.Failure(UpdateFailure.NETWORK)
+                continue
+            }
+            val status: Int
+            val body: String
+            try {
+                status = response.status
+                body = response.body.readUtf8()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                lastOutcome = CheckOutcome.Failure(UpdateFailure.NETWORK)
+                continue
+            } finally {
+                response.close()
+            }
+            if (status == 404) {
+                if (url == UpdatePolicy.LATEST_URL) return CheckOutcome.Failure(UpdateFailure.NO_RELEASE)
+                lastOutcome = CheckOutcome.Failure(UpdateFailure.NO_RELEASE)
+                continue
+            }
+            if (status !in 200..299) {
+                val blocked = status == 403 || status == 429 || status == 451
+                lastOutcome = CheckOutcome.Failure(if (blocked) UpdateFailure.NETWORK else UpdateFailure.SERVICE)
+                continue
+            }
+            when (val latest = UpdatePolicy.evaluateLatest(body, currentVersionName)) {
+                is UpdatePolicy.Latest.Newer -> return CheckOutcome.Newer(latest.release)
+                UpdatePolicy.Latest.Current -> return CheckOutcome.Current
+                UpdatePolicy.Latest.MissingAsset -> return CheckOutcome.Failure(UpdateFailure.NO_RELEASE)
+                UpdatePolicy.Latest.Invalid -> lastOutcome = CheckOutcome.Failure(UpdateFailure.SERVICE)
+            }
         }
-        val status = response.status
-        val body = try {
-            response.body.readUtf8()
-        } catch (error: Exception) {
-            return CheckOutcome.Failure(UpdateFailure.NETWORK)
-        } finally {
-            response.close()
-        }
-        if (status == 404) return CheckOutcome.Failure(UpdateFailure.NO_RELEASE)
-        if (status !in 200..299) {
-            val blocked = status == 403 || status == 429 || status == 451
-            return CheckOutcome.Failure(if (blocked) UpdateFailure.NETWORK else UpdateFailure.SERVICE)
-        }
-        return when (val latest = UpdatePolicy.evaluateLatest(body, currentVersionName)) {
-            is UpdatePolicy.Latest.Newer -> CheckOutcome.Newer(latest.release)
-            UpdatePolicy.Latest.Current -> CheckOutcome.Current
-            UpdatePolicy.Latest.MissingAsset -> CheckOutcome.Failure(UpdateFailure.NO_RELEASE)
-            UpdatePolicy.Latest.Invalid -> CheckOutcome.Failure(UpdateFailure.SERVICE)
-        }
+        return lastOutcome
     }
 
     private suspend fun downloadRelease(release: UpdateRelease) {
@@ -294,44 +333,62 @@ class UpdateManager(
         apk.delete()
         part.delete()
         try {
-            val response = transport.execute(
-                HttpRequest(
-                    method = "GET",
-                    url = release.apkUrl,
-                    headers = UpdatePolicy.requestHeaders(),
-                    timeoutMs = DOWNLOAD_TIMEOUT_MS,
-                ),
-            )
-            var downloaded = 0L
-            var lastPercent = -1
-            try {
-                if (response.status !in 200..299) {
-                    throw UpdateFailureException(UpdateFailure.DOWNLOAD)
-                }
-                val input = response.body.inputStream()
-                part.outputStream().use { output ->
-                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        if (release.apkSize > 0L) {
-                            val percent = ((downloaded * 100) / release.apkSize).toInt().coerceIn(0, 100)
-                            if (percent != lastPercent) {
-                                lastPercent = percent
-                                _ui.value = _ui.value.copy(
-                                    phase = UpdatePhase.Downloading(release, percent / 100f),
-                                )
+            val urls = routeSelector?.selectUrlsFor(release.apkUrl) ?: listOf(release.apkUrl)
+            var lastFailure: Throwable? = null
+            var verified = false
+            for (url in urls) {
+                part.delete()
+                try {
+                    val response = transport.execute(
+                        HttpRequest(
+                            method = "GET",
+                            url = url,
+                            headers = UpdatePolicy.requestHeaders(),
+                            timeoutMs = DOWNLOAD_TIMEOUT_MS,
+                        ),
+                    )
+                    var downloaded = 0L
+                    var lastPercent = -1
+                    try {
+                        if (response.status !in 200..299) {
+                            throw UpdateFailureException(UpdateFailure.DOWNLOAD)
+                        }
+                        val input = response.body.inputStream()
+                        part.outputStream().use { output ->
+                            val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (release.apkSize > 0L) {
+                                    val percent = ((downloaded * 100) / release.apkSize).toInt().coerceIn(0, 100)
+                                    if (percent != lastPercent) {
+                                        lastPercent = percent
+                                        _ui.value = _ui.value.copy(
+                                            phase = UpdatePhase.Downloading(release, percent / 100f),
+                                        )
+                                    }
+                                }
                             }
                         }
+                    } finally {
+                        response.close()
                     }
+                    if (!UpdatePolicy.verifyDownload(downloaded, sha256(part), release.apkSize, release.sha256)) {
+                        throw UpdateFailureException(UpdateFailure.VERIFY)
+                    }
+                    verified = true
+                    break
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    part.delete()
+                    lastFailure = error
                 }
-            } finally {
-                response.close()
             }
-            if (!UpdatePolicy.verifyDownload(downloaded, sha256(part), release.apkSize, release.sha256)) {
-                throw UpdateFailureException(UpdateFailure.VERIFY)
+            if (!verified) {
+                throw (lastFailure ?: UpdateFailureException(UpdateFailure.DOWNLOAD))
             }
             if (!part.renameTo(apk)) throw UpdateFailureException(UpdateFailure.DOWNLOAD)
             if (!installer.isInstallableArchive(apk)) {

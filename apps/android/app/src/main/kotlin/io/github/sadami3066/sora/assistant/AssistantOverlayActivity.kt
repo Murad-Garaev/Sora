@@ -200,6 +200,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                     routerWorkspaceDir = superRouterWorkspace,
                     scope = scope,
                     strings = chatUiStrings,
+                    groupsFlow = graph.groupCoordinator?.groups ?: MutableStateFlow(emptyList()),
                 )
             }
             LaunchedEffect(chatUiStrings) {

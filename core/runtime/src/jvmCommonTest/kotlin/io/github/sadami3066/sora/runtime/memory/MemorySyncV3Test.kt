@@ -1140,4 +1140,76 @@ class MemorySyncV3Test {
             store.close()
         }
     }
+
+    @Test
+    fun guardsAgainstRetiredBuiltinResurrectionWhenEmptyAndPromotesPopulatedSyncRecordsToUser() = runBlocking {
+        val store = MemoryStore(rootDir, clock = { nowMs }, deviceIdProvider = { currentDeviceId })
+        try {
+            store.ensure()
+            val res = store.applyRemotePullBatch(
+                accountKey = "acct-1",
+                selfDeviceId = "dev-a",
+                entries = listOf(
+                    MemoryRemotePullEntry(
+                        seq = 1L,
+                        kind = MemorySyncKind.BLOCK,
+                        deviceId = "dev-b",
+                        block = MemoryBlockSyncRecord(
+                            id = "builtin_relationships",
+                            slug = "relationships",
+                            title = "重要关系圈",
+                            purpose = "Legacy empty block",
+                            content = "   ",
+                            domain = MemoryDomains.RELATIONSHIPS,
+                            sensitivity = MemorySensitivity.NORMAL,
+                            injectionMode = MemoryBlockInjectionMode.ALWAYS,
+                            maxChars = 2000,
+                            owner = MemoryBlockOwner.BUILTIN,
+                            pinned = false,
+                            status = MemoryBlockStatus.ACTIVE,
+                            sortOrder = 20,
+                            createdAt = 1_000L,
+                            updatedAt = 2_000L,
+                            revision = 2L,
+                            updatedByDeviceId = "dev-b",
+                        ),
+                    ),
+                    MemoryRemotePullEntry(
+                        seq = 2L,
+                        kind = MemorySyncKind.BLOCK,
+                        deviceId = "dev-b",
+                        block = MemoryBlockSyncRecord(
+                            id = "builtin_active_threads",
+                            slug = "active_threads",
+                            title = "当前在办与长期目标",
+                            purpose = "Legacy populated block",
+                            content = "准备年底全马比赛",
+                            domain = MemoryDomains.PERSONAL,
+                            sensitivity = MemorySensitivity.NORMAL,
+                            injectionMode = MemoryBlockInjectionMode.ALWAYS,
+                            maxChars = 2000,
+                            owner = MemoryBlockOwner.BUILTIN,
+                            pinned = false,
+                            status = MemoryBlockStatus.ACTIVE,
+                            sortOrder = 50,
+                            createdAt = 1_000L,
+                            updatedAt = 2_500L,
+                            revision = 3L,
+                            updatedByDeviceId = "dev-b",
+                        ),
+                    ),
+                ),
+                nextSince = 2L,
+                remoteLastConsolidationAt = null,
+            )
+            assertEquals(1, res.appliedCount)
+            assertNull(store.listBlocks(includeArchived = true).firstOrNull { it.id == "builtin_relationships" })
+            val promoted = store.listBlocks(includeArchived = true).firstOrNull { it.id == "builtin_active_threads" }
+            assertNotNull(promoted)
+            assertEquals(MemoryBlockOwner.USER, promoted!!.owner)
+            assertEquals("准备年底全马比赛", promoted.content)
+        } finally {
+            store.close()
+        }
+    }
 }

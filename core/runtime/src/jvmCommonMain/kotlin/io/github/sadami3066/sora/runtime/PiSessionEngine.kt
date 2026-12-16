@@ -1,8 +1,11 @@
 package io.github.sadami3066.sora.runtime
 
+import io.github.sadami3066.sora.sdk.agent.AgentContext
 import io.github.sadami3066.sora.sdk.agent.AgentEvent
+import io.github.sadami3066.sora.sdk.agent.AgentLoopTurnUpdate
 import io.github.sadami3066.sora.sdk.agent.AgentMessage
 import io.github.sadami3066.sora.sdk.ai.Model
+import io.github.sadami3066.sora.sdk.ai.PlainTextContent
 import io.github.sadami3066.sora.sdk.ai.Provider
 import io.github.sadami3066.sora.sdk.ai.auth.CredentialStore
 import io.github.sadami3066.sora.sdk.ai.http.HttpTransport
@@ -45,6 +48,7 @@ import io.github.sadami3066.sora.runtime.host.HostEnvironmentProvider
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
+import kotlinx.serialization.json.JsonObject
 
 class PiSessionEngine(
     workspace: File,
@@ -99,6 +103,7 @@ class PiSessionEngine(
     private val sessionBindings = ConcurrentHashMap<String, SessionBinding>()
     private val sessionCleanups = ConcurrentHashMap<String, () -> Unit>()
     private val sessionMemoryRefreshes = ConcurrentHashMap<String, suspend () -> Unit>()
+    private val sessionToolRefreshes = ConcurrentHashMap<String, suspend () -> Unit>()
 
     suspend fun createSession(
         file: Path?,
@@ -141,26 +146,34 @@ class PiSessionEngine(
         val environmentProvider = hostEnvironment
         val activeShell = when {
             !shellEnabled -> null
-            environmentProvider != null -> DynamicShellExecutor { environmentProvider.current().bash(cwd.toString()) }
+            environmentProvider != null -> {
+                if (!environmentProvider.current().capabilities.bashAvailable) null
+                else DynamicShellExecutor { environmentProvider.current().bash(cwd.toString()) }
+            }
             else -> shellExecutor
         }
         val binding = SessionBinding(supportsChatDelivery)
         binding.bind(BoundSession(sessionId = "", sessionFile = null, cwd = cwd.toString(), botId = botId))
-        val hasDeferredPlugins = toolContext?.pluginDeferredTools?.invoke(binding)?.isNotEmpty() == true
-        val hasEnabledMcpServers = mcpEnabled && runCatching {
-            loadMcpServers().values.any { it.enabled }
-        }.getOrDefault(false)
         var created: AgentSession? = null
-        val allTools = buildTools(
-            activeShell = activeShell,
-            binding = binding,
-            includeDeferred = hasDeferredPlugins || hasEnabledMcpServers,
-        ) { created }
-        val tools = if (toolsFilter == null) allTools else allTools.filter(toolsFilter)
+        suspend fun rebuildFilteredTools(): List<CodingTool> {
+            val deferredPlugins = toolContext?.pluginDeferredTools?.invoke(binding)?.isNotEmpty() == true
+            val enabledMcpServers = mcpEnabled && runCatching {
+                loadMcpServers().values.any { it.enabled }
+            }.getOrDefault(false)
+            val rebuilt = buildTools(
+                activeShell = activeShell,
+                binding = binding,
+                includeDeferred = deferredPlugins || enabledMcpServers,
+            ) { created }
+            return if (toolsFilter == null) rebuilt else rebuilt.filter(toolsFilter)
+        }
+        val tools = rebuildFilteredTools()
+        var currentBaseToolNames = tools.map { it.name }
         val pinnedMemory = AtomicReference<String?>(null)
         val pinnedMemoryScope = AtomicReference<MemoryAccessScope?>(null)
         val memoryLoaded = AtomicBoolean(false)
         val lastSeenCompactionId = AtomicReference<String?>(null)
+        val lastNotifiedJobsCompactionId = AtomicReference<String?>(null)
         val lastSeenMemoryChange = AtomicLong(-1L)
         val lastTurnEndedAtMs = AtomicLong(0L)
         fun latestCompactionId(): String? = runCatching {
@@ -189,6 +202,25 @@ class PiSessionEngine(
             lastSeenMemoryChange.set(changeVersion)
             lastTurnEndedAtMs.set(0L)
             memoryLoaded.set(true)
+        }
+        suspend fun injectRunningJobsAfterCompactionIfNeeded(targetSession: AgentSession): Boolean {
+            val compactionId = latestCompactionId() ?: return false
+            val prev = lastNotifiedJobsCompactionId.get()
+            if (compactionId == prev || !lastNotifiedJobsCompactionId.compareAndSet(prev, compactionId)) return false
+            val anchor = toolContext?.jobRegistryProvider?.invoke()?.formatRunningJobsAnchor(targetSession.sessionId)
+                ?.takeIf { it.isNotBlank() }
+                ?: return false
+            targetSession.appendCustomMessage(
+                customType = "sora.running_jobs_notice",
+                content = PlainTextContent(anchor),
+                display = false,
+                details = JsonObject(emptyMap()),
+            )
+            return true
+        }
+        suspend fun refreshAfterCompactionNow(targetSession: AgentSession) {
+            refreshPinnedMemoryNow()
+            injectRunningJobsAfterCompactionIfNeeded(targetSession)
         }
         suspend fun pluginContextSection(): Map<String, String> {
             val context = hooks.systemContext?.invoke()?.takeIf { it.isNotBlank() } ?: return emptyMap()
@@ -251,7 +283,7 @@ class PiSessionEngine(
                 agentDir = agentDirectory,
                 fs = fs,
                 excludedSkillsProvider = ::currentExcludedSkills,
-                selectedTools = tools.map { it.name },
+                selectedToolsProvider = { created?.activeToolNames ?: currentBaseToolNames },
                 extraSkillDirs = extraSkillDirs,
             )
         } else {
@@ -266,7 +298,7 @@ class PiSessionEngine(
                 legacyBody = runCatching { pluginPromptBody() }.getOrNull(),
                 warn = { message -> logWarn("PluginPrompt", message) },
             )
-            val deferredSection = if (tools.any { it.name == "tool_search" }) {
+            val deferredSection = if (session?.activeToolNames?.contains("tool_search") ?: ("tool_search" in currentBaseToolNames)) {
                 toolContext?.pluginDeferredTools
                     ?.invoke(binding)
                     ?.takeIf { it.isNotEmpty() }
@@ -284,11 +316,6 @@ class PiSessionEngine(
                         ?.formatActiveGoalAnchor(activeSessionId)
                         ?.takeIf { it.isNotBlank() }
                         ?.let { put("active_goal", wrapPromptSection("active_goal", it)) }
-                    toolContext?.jobRegistryProvider
-                        ?.invoke()
-                        ?.formatRunningJobsAnchor(activeSessionId)
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { put("running_jobs", wrapPromptSection("running_jobs", it)) }
                 }
             }
             buildSessionSystemPromptSections(
@@ -311,6 +338,7 @@ class PiSessionEngine(
                             mounts = mounts,
                             readOnly = readOnlyPathsPrompt,
                             sharedStorageRoot = if (sharedStorageValue) PUBLIC_STORAGE_ROOT else null,
+                            extraSkillDirs = extraSkillDirs.filter { it.dir.isDirectory }.map { it.sourceLabel },
                         ),
                     ),
                 ) + suppressedPromptSections + promptResources?.current().orEmpty() + deferredSection +
@@ -344,28 +372,47 @@ class PiSessionEngine(
                     excludedServers = currentExcludedMcpServers(),
                 ),
                 compactionSettingsProvider = compactionSettingsProvider,
+                supportsPlugins = toolContext?.supportsPlugins ?: true,
+                enableAutoRetry = false,
             ),
         )
         created = session
-        val memoryUnsubscribe = session.agent.subscribe { event, _ ->
-            if (event is AgentEvent.AgentEnd) {
-                lastTurnEndedAtMs.set(clock())
+        lastNotifiedJobsCompactionId.set(latestCompactionId())
+        val basePrepareNextTurn = session.agent.prepareNextTurn
+        session.agent.prepareNextTurn = { signal ->
+            val update = basePrepareNextTurn?.invoke(signal)
+            val injected = injectRunningJobsAfterCompactionIfNeeded(session)
+            if (injected) {
+                AgentLoopTurnUpdate(
+                    context = AgentContext(session.agent.state.messages.toList(), session.agent.state.tools.toList()),
+                )
+            } else {
+                update
             }
         }
-        sessionMemoryRefreshes[session.sessionId] = ::refreshPinnedMemoryNow
+        sessionToolRefreshes[session.sessionId] = suspend {
+            val refreshed = rebuildFilteredTools()
+            currentBaseToolNames = refreshed.map { it.name }
+            session.replaceBaseTools(refreshed)
+        }
+        val repeatGuard = RepeatToolGuard()
+        val spillGuard = ToolOutputSpillGuard(File(agentDirectory.toFile(), "cache/tool-outputs"))
+        val memoryUnsubscribe = session.agent.subscribe { event, _ ->
+            when (event) {
+                is AgentEvent.AgentStart -> repeatGuard.reset()
+                is AgentEvent.AgentEnd -> lastTurnEndedAtMs.set(clock())
+                else -> Unit
+            }
+        }
+        sessionMemoryRefreshes[session.sessionId] = suspend { refreshAfterCompactionNow(session) }
         sessionCleanups.put(session.sessionId) {
             sessionMemoryRefreshes.remove(session.sessionId)
             memoryUnsubscribe()
         }?.invoke()
-        val toolHooks = hooks.toolHooks
-        if (toolHooks == null) {
-            session.agent.afterToolCall = bridgeAfterToolCall(
-                ToolResultPostProcessor(null),
-                session.agent.afterToolCall,
-            )
-        } else {
-            session.agent.installToolExecutionHooks(toolHooks.withPostProcessing())
-        }
+        val compositeHooks = CompositeToolExecutionHooks(
+            listOfNotNull(hooks.toolHooks, spillGuard, repeatGuard),
+        )
+        session.agent.installToolExecutionHooks(compositeHooks.withPostProcessing())
         binding.attach(session)
         sessionBindings[session.sessionId] = binding
         hooks.onSessionBound?.invoke(binding)
@@ -419,8 +466,13 @@ class PiSessionEngine(
         sessionMemoryRefreshes[sessionId]?.invoke()
     }
 
+    internal suspend fun refreshToolsForSession(sessionId: String) {
+        sessionToolRefreshes[sessionId]?.invoke()
+    }
+
     internal fun releaseSession(sessionId: String) {
         sessionBindings.remove(sessionId)
+        sessionToolRefreshes.remove(sessionId)
         sessionCleanups.remove(sessionId)?.invoke()
     }
 
@@ -453,7 +505,10 @@ class PiSessionEngine(
         val environmentProvider = hostEnvironment
         val shell = when {
             !defaultShellEnabled -> null
-            environmentProvider != null -> DynamicShellExecutor { environmentProvider.current().bash(cwd.toString()) }
+            environmentProvider != null -> {
+                if (!environmentProvider.current().capabilities.bashAvailable) null
+                else DynamicShellExecutor { environmentProvider.current().bash(cwd.toString()) }
+            }
             else -> shellExecutor
         }
         val binding = SessionBinding(supportsChatDelivery).also { candidate ->
@@ -499,6 +554,20 @@ class PiSessionEngine(
                 val ctx = toolContext
                 ctx != null && ctx.jobRegistryProvider() != null && ctx.isBaseToolEnabled(binding, "job")
             }
+            val fgOrPromote: (suspend (String, String, String?, Long, io.github.sadami3066.sora.sdk.ai.RunSignal?) -> ForegroundOrPromotedResult)? =
+                if (environmentProvider != null && toolContext != null) {
+                    { cmd, lbl, wd, timeoutMs, signal ->
+                        val reg = toolContext.jobRegistryProvider()
+                        val sid = binding.current()?.sessionId.orEmpty()
+                        if (reg == null || sid.isBlank() || !reg.hasRunner()) {
+                            ForegroundOrPromotedResult(promoted = false, startError = "Background jobs unavailable")
+                        } else {
+                            reg.runForegroundOrPromote(sid, cmd, lbl, wd ?: binding.current()?.cwd, timeoutMs, signal)
+                        }
+                    }
+                } else {
+                    null
+                }
             val shellForDir: ((String) -> ShellExecutor)? = environmentProvider?.let { env ->
                 { dir -> DynamicShellExecutor { env.current().bash(dir) } }
             }
@@ -513,6 +582,8 @@ class PiSessionEngine(
                                 shellExecutorForCwd = shellForDir,
                                 backgroundStarter = bgStarter,
                                 isBackgroundEnabled = bgEnabled,
+                                fs = fileSystem,
+                                foregroundOrPromote = fgOrPromote,
                             ),
                         )
                     }
@@ -540,6 +611,7 @@ class PiSessionEngine(
                         promptSnippet = tool.promptSnippet,
                         promptGuidelines = tool.promptGuidelines,
                         prepareArguments = tool.prepareArguments,
+                        executionMode = tool.executionMode,
                         execute = { callId, args, signal, update ->
                             if (!ctx.isBaseToolEnabled(binding, tool.name)) {
                                 throw IllegalStateException(
@@ -777,6 +849,10 @@ internal class PiSessionHandle(
 
     override suspend fun reloadMcp(servers: Map<String, McpServerConfig>) {
         session.mcp.reload(servers)
+    }
+
+    override suspend fun refreshTools() {
+        engine.refreshToolsForSession(session.sessionId)
     }
 
     override suspend fun reconnectMcp(server: String) {

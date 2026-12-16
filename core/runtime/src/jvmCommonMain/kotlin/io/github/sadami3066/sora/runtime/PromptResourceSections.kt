@@ -11,7 +11,7 @@ internal class PromptResourceSections(
     private val agentDir: Path,
     private val fs: FileSystem,
     private val excludedSkillsProvider: suspend () -> Set<String>,
-    private val selectedTools: List<String> = emptyList(),
+    private val selectedToolsProvider: () -> List<String> = { emptyList() },
     private val extraSkillDirs: List<SkillSourceDir> = emptyList(),
 ) {
     constructor(
@@ -21,7 +21,7 @@ internal class PromptResourceSections(
         excludedSkills: Set<String>,
         selectedTools: List<String> = emptyList(),
         extraSkillDirs: List<SkillSourceDir> = emptyList(),
-    ) : this(cwd, agentDir, fs, { excludedSkills }, selectedTools, extraSkillDirs)
+    ) : this(cwd, agentDir, fs, { excludedSkills }, { selectedTools }, extraSkillDirs)
 
     private val trackedKeys = setOf("skills", "project_context", "addendum")
     @Volatile
@@ -74,7 +74,7 @@ internal class PromptResourceSections(
                 addendum = resources.appendSystemPrompt,
                 projectInstructions = resources.contextFiles,
                 skills = mergedSkills,
-                selectedTools = selectedTools,
+                selectedTools = selectedToolsProvider(),
                 cwd = cwd,
             ),
         ).sections

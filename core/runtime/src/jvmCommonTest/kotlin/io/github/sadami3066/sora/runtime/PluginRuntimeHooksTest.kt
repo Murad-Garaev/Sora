@@ -353,7 +353,10 @@ class PluginRuntimeHooksTest {
             try {
                 val prepared = engine.prepareInput("hello", listOf(image))
                 assertEquals(PreparedPrompt.Ready("hello", listOf(image)), prepared)
-                assertNull(session.agent.beforeToolCall)
+                assertNull(session.hooks.transformPrompt)
+                assertNotNull(session.agent.beforeToolCall)
+                assertNull(session.agent.beforeToolCall!!.invoke(beforeContext(), null))
+                assertNotNull(session.agent.afterToolCall)
             } finally {
                 session.close()
             }

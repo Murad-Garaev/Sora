@@ -51,7 +51,7 @@ class SoraBashToolTest {
 
         assertEquals("bash", schema.name)
         assertEquals(
-            listOf("command", "description"),
+            listOf("description", "command"),
             schema.parameters.getValue("required").jsonArray.map { it.jsonPrimitive.content },
         )
         assertTrue(schema.parameters.getValue("properties").jsonObject.containsKey("timeout"))
@@ -336,5 +336,138 @@ class SoraBashToolTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun promotesForegroundCommandOnTimeoutAndReturnsFastCompletionNormally() = runBlocking {
+        var promoteCalled = false
+        var directFallbackCalled = false
+        var nextPromoted = true
+        val bashTool = soraBashTool(
+            shellExecutor = executor { _, _, _ ->
+                directFallbackCalled = true
+                ShellResult("direct\n", 0)
+            },
+            backgroundStarter = { _, _, _ -> JobStart(id = "bg-unused", logPath = "/tmp/unused.log") },
+            foregroundOrPromote = { _, _, _, timeoutMs, _ ->
+                promoteCalled = true
+                assertEquals(5_000L, timeoutMs)
+                if (nextPromoted) {
+                    ForegroundOrPromotedResult(
+                        promoted = true,
+                        jobId = "job-42",
+                        output = "building...",
+                        timedOut = true,
+                        logPath = "/tmp/job-42.log",
+                    )
+                } else {
+                    ForegroundOrPromotedResult(
+                        promoted = false,
+                        output = "fast-ok\n",
+                        exitCode = 0,
+                        timedOut = false,
+                        logPath = "/tmp/fast.log",
+                    )
+                }
+            },
+        )
+
+        val promotedResult = bashTool.execute(
+            "promote-1",
+            buildJsonObject {
+                put("description", "Long build")
+                put("command", "gradle build")
+                put("timeout", 5)
+            },
+            null,
+            null,
+        )
+        assertTrue(promoteCalled)
+        assertEquals(false, directFallbackCalled)
+        assertNull(promotedResult.isError)
+        val promotedText = resultText(promotedResult)
+        assertTrue(promotedText.contains("building..."))
+        assertTrue(promotedText.contains("promoted to background job job-42"))
+        assertTrue(promotedText.contains("job(action=output, jobId=\"job-42\""))
+        assertEquals(true, (promotedResult.details as JsonObject)["promoted"]?.jsonPrimitive?.content?.toBooleanStrict())
+
+        nextPromoted = false
+        val fastResult = bashTool.execute(
+            "fast-1",
+            buildJsonObject {
+                put("description", "Quick build")
+                put("command", "echo fast")
+                put("timeout", 5)
+            },
+            null,
+            null,
+        )
+        assertEquals(false, directFallbackCalled)
+        assertNull(fastResult.isError)
+        assertTrue(resultText(fastResult).contains("fast-ok"))
+        assertTrue(resultText(fastResult).contains("[exit: 0]"))
+
+        val optOutResult = bashTool.execute(
+            "opt-out-1",
+            buildJsonObject {
+                put("description", "Foreground only")
+                put("command", "echo direct")
+                put("promoteOnTimeout", false)
+            },
+            null,
+            null,
+        )
+        assertTrue(directFallbackCalled)
+        assertTrue(resultText(optOutResult).contains("direct"))
+    }
+
+    @Test
+    fun validatesWorkdirViaInjectedFileSystem() = runBlocking {
+        val virtualFs = object : okio.ForwardingFileSystem(okio.FileSystem.SYSTEM) {
+            override fun metadataOrNull(path: okio.Path): okio.FileMetadata? = when (path.toString()) {
+                "/virtual/project", "/virtual/project/sub" -> okio.FileMetadata(isDirectory = true)
+                "/virtual/file.txt" -> okio.FileMetadata(isRegularFile = true)
+                else -> null
+            }
+        }
+        var capturedCwd: String? = null
+        val bashTool = soraBashTool(
+            shellExecutor = executor { _, _, _ -> ShellResult("ok\n", 0) },
+            defaultCwd = "/virtual/project",
+            shellExecutorForCwd = { cwd ->
+                capturedCwd = cwd
+                executor { _, _, _ -> ShellResult("ok\n", 0) }
+            },
+            fs = virtualFs,
+        )
+
+        val ok = bashTool.execute(
+            "fs-ok",
+            buildJsonObject {
+                put("description", "Check virtual subdir")
+                put("command", "pwd")
+                put("workdir", "sub")
+            },
+            null,
+            null,
+        )
+        assertNull(ok.isError)
+        assertEquals("/virtual/project/sub", capturedCwd)
+
+        val notDir = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                bashTool.execute(
+                    "fs-file",
+                    buildJsonObject {
+                        put("description", "Invalid workdir file")
+                        put("command", "pwd")
+                        put("workdir", "/virtual/file.txt")
+                    },
+                    null,
+                    null,
+                )
+            }
+        }
+        assertTrue(notDir.message!!.contains("not a directory"))
     }
 }

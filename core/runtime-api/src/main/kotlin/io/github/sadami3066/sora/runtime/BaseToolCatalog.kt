@@ -70,6 +70,7 @@ object BaseToolCatalog {
         "grep",
         "find",
         "bash",
+        "system_shell",
         "ask_user_question",
     )
 
@@ -80,7 +81,6 @@ object BaseToolCatalog {
         val kind: ToolKind,
         val risk: ToolRisk,
         val platform: BaseToolPlatform = BaseToolPlatform.ALL,
-        val requiresSystemShell: Boolean = false,
     ) {
         fun toDescriptor(available: Boolean = true): BaseToolDescriptor = BaseToolDescriptor(
             id = id,
@@ -101,12 +101,14 @@ object BaseToolCatalog {
         Spec("write", BaseToolGroup.DELIVERY, BaseToolTier.CORE_LOCKED, ToolKind.WRITE, ToolRisk.MUTATING),
         Spec("edit", BaseToolGroup.DELIVERY, BaseToolTier.CORE_LOCKED, ToolKind.WRITE, ToolRisk.MUTATING),
         Spec("bash", BaseToolGroup.DELIVERY, BaseToolTier.CORE_LOCKED, ToolKind.EXECUTE, ToolRisk.PRIVILEGED),
+        Spec("system_shell", BaseToolGroup.PLATFORM, BaseToolTier.CORE_LOCKED, ToolKind.EXECUTE, ToolRisk.PRIVILEGED, BaseToolPlatform.ANDROID),
         Spec("ask_user_question", BaseToolGroup.DELIVERY, BaseToolTier.CORE_LOCKED, ToolKind.INTERACTION, ToolRisk.SAFE),
     )
 
     /**
      * Built-in tools that users can toggle per bot inside "基础工具配置".
-     * Memory, Screen, Miniapp, and Browser already have dedicated first-class settings entries.
+     * Memory, Screen, Miniapp, and Browser already have dedicated first-class settings entries;
+     * `system_shell` is core-locked and automatically provided by Android host permission tier (ADB/Root).
      */
     val CONFIGURABLE_SPECS: List<Spec> = listOf(
         Spec("web_search", BaseToolGroup.WEB, BaseToolTier.CONFIGURABLE, ToolKind.NETWORK, ToolRisk.SAFE),
@@ -117,7 +119,6 @@ object BaseToolCatalog {
         Spec("timer", BaseToolGroup.PLANNING, BaseToolTier.CONFIGURABLE, ToolKind.PLANNING, ToolRisk.MUTATING),
         Spec("present", BaseToolGroup.DELIVERY, BaseToolTier.CONFIGURABLE, ToolKind.INTERACTION, ToolRisk.SAFE),
         Spec("calendar", BaseToolGroup.PLATFORM, BaseToolTier.CONFIGURABLE, ToolKind.PLATFORM, ToolRisk.MUTATING, BaseToolPlatform.ANDROID),
-        Spec("system_shell", BaseToolGroup.PLATFORM, BaseToolTier.CONFIGURABLE, ToolKind.EXECUTE, ToolRisk.PRIVILEGED, BaseToolPlatform.ANDROID, requiresSystemShell = true),
     )
 
     val CONFIGURABLE_IDS: Set<String> = CONFIGURABLE_SPECS.mapTo(LinkedHashSet()) { it.id }
@@ -142,16 +143,10 @@ object BaseToolCatalog {
         return normalized !in disabledBaseTools
     }
 
-    fun availableFor(
-        platform: BaseToolPlatform,
-        hasSystemShell: Boolean = false,
-        includeUnavailableSystemShell: Boolean = platform == BaseToolPlatform.ANDROID,
-    ): List<BaseToolDescriptor> = buildList {
+    fun availableFor(platform: BaseToolPlatform): List<BaseToolDescriptor> = buildList {
         for (spec in CONFIGURABLE_SPECS) {
             if (!spec.platform.matches(platform)) continue
-            if (spec.requiresSystemShell && !hasSystemShell && !includeUnavailableSystemShell) continue
-            val available = if (spec.requiresSystemShell) hasSystemShell else true
-            add(spec.toDescriptor(available = available))
+            add(spec.toDescriptor(available = true))
         }
     }
 }

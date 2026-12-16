@@ -26,6 +26,8 @@ flowchart TB
 | 目标续轮 | user message | `<goal_round>...</goal_round>` |
 | 后台任务完成 | user message | `background job ... finished ...` |
 | 能力变化 | user message（custom message 投影） | `Capabilities changed for this turn: ...` |
+| 压缩后后台任务 | user message（`display=false` `CustomMessageEntry`） | `sora.running_jobs_notice`：仅在压缩发生且仍有运行中 `job` 时注入一次 |
+| Sora 统筹帧头 | 用户轮次前置 | `[super_caller ...]` 与 `[bots_status ...]`（历史列表经 `sanitizeHistory` 剥离） |
 | 插件轮次 | user message | 插件传入的 `text` 原样 |
 | 小程序插件任务 | 一次性 Agent prompt | `Create/Edit/Run this ...` |
 

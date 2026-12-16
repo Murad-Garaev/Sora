@@ -5,6 +5,7 @@ import io.github.sadami3066.sora.runtime.AssistantRole
 import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.BotDispatchRecord
 import io.github.sadami3066.sora.runtime.BotDispatchStatus
+import io.github.sadami3066.sora.runtime.DispatchedCardRef
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.SuperHostSnapshotData
 import io.github.sadami3066.sora.runtime.SuperRouterExport
@@ -166,12 +167,18 @@ class SuperWireCodecTest {
             deviceId = "dev-b",
             deviceName = "Phone B",
             enabledInSuper = true,
+            capabilities = io.github.sadami3066.sora.runtime.BotCapabilitiesSummary(
+                screenTools = true,
+                systemShell = "root",
+            ),
         )
         val decodedBp = SuperWireCodec.decodeBlueprint(SuperWireCodec.encodeBlueprint(bp))!!
         assertNotNull(decodedBp)
         assertEquals("bot:dev-b:home", decodedBp.ref)
         assertEquals("dev-b", decodedBp.deviceId)
         assertEquals(bp.enabledInSuper, decodedBp.enabledInSuper)
+        assertEquals("root", decodedBp.capabilities.systemShell)
+        assertEquals(true, decodedBp.capabilities.screenTools)
     }
 
     @Test
@@ -278,5 +285,48 @@ class SuperWireCodecTest {
         assertEquals("Asia/Tokyo", restored.zoneId)
         assertEquals(1_699_999_000_000L, restored.lastDeliveredAt)
         assertEquals(1_699_000_000_000L, restored.createdAt)
+    }
+
+    @Test
+    fun stripsLargeInlineImagesStructurallyAndRoundTripsCardsWithinGzipBudget() {
+        val giantBase64 = "A".repeat(29_500_000)
+        val tinyBase64 = "tiny"
+        val jsonlWithBigAndSmallImages = listOf(
+            """{"type":"message","message":{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","data":"$giantBase64","mimeType":"image/png"},{"type":"image","data":"$tinyBase64","mimeType":"image/png"}]}}""",
+            """{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"seen"}]}}""",
+        ).joinToString("\n")
+        val card = DispatchedCardRef(
+            cardId = "card-weather-1",
+            botRef = "bot:dev-pc:home",
+            toolName = "weather",
+            title = "Tokyo Forecast",
+            argsJson = """{"city":"Tokyo"}""",
+            outputText = "Clear sky",
+            detailsJson = """{"sora.card":{"customType":"weather.card","title":"Tokyo"}}""",
+            createdAt = 1_700_000_000_000L,
+        )
+        val snapshot = SuperHostSnapshotData(
+            schemaVersion = 1,
+            exportedAt = 1_700_000_000_000L,
+            sourceDeviceId = "dev-pc",
+            sourceDeviceName = "PC",
+            epoch = 9L,
+            router = SuperRouterExport(sessionJsonl = jsonlWithBigAndSmallImages),
+            blueprints = listOf(
+                BotBlueprint(
+                    ref = "bot:dev-pc:home",
+                    botId = "home",
+                    name = "Home",
+                    avatar = "data:image/png;base64,iVBORw0KGgo=",
+                ),
+            ),
+            cards = listOf(card),
+        )
+        val gz = SuperWireCodec.encodeSnapshotGzip(snapshot)
+        assertTrue(gz.size <= SuperWireCodec.MAX_SNAPSHOT_GZIP_BYTES)
+        val decoded = SuperWireCodec.decodeSnapshotGzip(gz)!!
+        assertEquals(listOf(card), decoded.cards)
+        assertTrue(decoded.router.sessionJsonl.contains(tinyBase64))
+        assertTrue(!decoded.router.sessionJsonl.contains("A".repeat(20_000)))
     }
 }

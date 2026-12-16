@@ -1,5 +1,7 @@
 package io.github.sadami3066.sora.web
 
+import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
+import io.github.sadami3066.sora.sdk.ai.RunSignal
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -21,14 +23,21 @@ class RoutingWebProvider(
     private val backends: List<SearchBackend>,
     private val fallback: WebProvider?,
 ) : WebProvider {
-    override suspend fun search(query: String, maxResults: Int): WebSearchResult {
+    override suspend fun search(query: String, maxResults: Int): WebSearchResult =
+        search(query, maxResults, null)
+
+    override suspend fun search(query: String, maxResults: Int, signal: RunSignal?): WebSearchResult {
+        signal?.throwIfAborted()
         val count = maxResults.coerceIn(1, WEB_SEARCH_MAX_RESULTS)
         var lastError: Exception? = null
         for (backend in backends) {
+            signal?.throwIfAborted()
             val key = backend.key()?.trim().orEmpty()
             if (key.isEmpty()) continue
             try {
-                return backend.search(key, query, count)
+                return backend.search(key, query, count, signal)
+            } catch (aborted: RequestAbortedException) {
+                throw aborted
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -36,8 +45,11 @@ class RoutingWebProvider(
             }
         }
         if (fallback != null) {
+            signal?.throwIfAborted()
             try {
-                return fallback.search(query, count)
+                return fallback.search(query, count, signal)
+            } catch (aborted: RequestAbortedException) {
+                throw aborted
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -47,21 +59,33 @@ class RoutingWebProvider(
         throw lastError ?: IllegalStateException("No web search provider is configured")
     }
 
-    override suspend fun fetch(url: String, maxChars: Int): String {
+    override suspend fun fetch(url: String, maxChars: Int): String =
+        fetch(url, maxChars, null)
+
+    override suspend fun fetch(url: String, maxChars: Int, signal: RunSignal?): String {
+        signal?.throwIfAborted()
         val provider = fallback ?: throw IllegalStateException("No web fetch provider is configured")
-        return provider.fetch(url, maxChars)
+        return provider.fetch(url, maxChars, signal)
     }
 }
 
 class SearchBackend(
     val key: suspend () -> String?,
-    private val searchFn: suspend (String, String, Int) -> WebSearchResult,
+    private val searchFn: suspend (String, String, Int, RunSignal?) -> WebSearchResult,
 ) {
-    suspend fun search(key: String, query: String, maxResults: Int): WebSearchResult =
-        searchFn(key, query, maxResults)
+    constructor(
+        key: suspend () -> String?,
+        searchFn: suspend (String, String, Int) -> WebSearchResult,
+    ) : this(key, { apiKey, q, max, signal ->
+        signal?.throwIfAborted()
+        searchFn(apiKey, q, max)
+    })
+
+    suspend fun search(key: String, query: String, maxResults: Int, signal: RunSignal? = null): WebSearchResult =
+        searchFn(key, query, maxResults, signal)
 }
 
-fun exaBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count ->
+fun exaBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count, signal ->
     val body = buildJsonObject {
         put("query", query)
         put("numResults", count)
@@ -75,6 +99,7 @@ fun exaBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) {
         label = "Exa search",
         headers = mapOf("x-api-key" to apiKey),
         body = body.toString(),
+        signal = signal,
     )
     val items = (response["results"] as? JsonArray).orEmpty().mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -90,7 +115,7 @@ fun exaBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) {
     WebSearchResult(items)
 }
 
-fun tavilyBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count ->
+fun tavilyBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count, signal ->
     val body = buildJsonObject {
         put("query", query)
         put("max_results", count)
@@ -102,6 +127,7 @@ fun tavilyBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key
         label = "Tavily search",
         headers = mapOf("Authorization" to "Bearer $apiKey"),
         body = body.toString(),
+        signal = signal,
     )
     val items = (response["results"] as? JsonArray).orEmpty().mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -117,7 +143,7 @@ fun tavilyBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key
     WebSearchResult(items)
 }
 
-fun braveBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count ->
+fun braveBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count, signal ->
     val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
     val response = httpJson(
         method = "GET",
@@ -128,6 +154,7 @@ fun braveBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key)
             "Accept" to "application/json",
         ),
         body = null,
+        signal = signal,
     )
     val results = (response["web"] as? JsonObject)?.get("results") as? JsonArray
     val items = results.orEmpty().mapNotNull { element ->
@@ -144,7 +171,7 @@ fun braveBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key)
     WebSearchResult(items)
 }
 
-fun serperBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count ->
+fun serperBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key) { apiKey, query, count, signal ->
     val body = buildJsonObject {
         put("q", query)
         put("num", count)
@@ -155,6 +182,7 @@ fun serperBackend(key: suspend () -> String?): SearchBackend = SearchBackend(key
         label = "Serper search",
         headers = mapOf("X-API-KEY" to apiKey),
         body = body.toString(),
+        signal = signal,
     )
     val items = (response["organic"] as? JsonArray).orEmpty().mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -176,8 +204,11 @@ private suspend fun httpJson(
     label: String,
     headers: Map<String, String>,
     body: String?,
+    signal: RunSignal? = null,
 ): JsonObject = withContext(Dispatchers.IO) {
+    signal?.throwIfAborted()
     var connection: HttpURLConnection? = null
+    var unsubscribe: (() -> Unit)? = null
     try {
         connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -189,6 +220,8 @@ private suspend fun httpJson(
                 setRequestProperty("Content-Type", "application/json")
             }
         }
+        val activeConn = connection
+        unsubscribe = signal?.onAbort { activeConn.disconnect() }
         if (body != null) {
             connection.outputStream.use { stream -> stream.write(body.toByteArray(Charsets.UTF_8)) }
         }
@@ -197,6 +230,7 @@ private suspend fun httpJson(
             ?.bufferedReader(Charsets.UTF_8)
             ?.use { it.readText() }
             .orEmpty()
+        signal?.throwIfAborted()
         if (status !in 200..299) throw IllegalStateException("$label failed (HTTP $status)")
         val json = try {
             Json.parseToJsonElement(payload)
@@ -205,8 +239,12 @@ private suspend fun httpJson(
         }
         json as? JsonObject ?: throw IllegalStateException("$label returned an invalid response")
     } catch (error: IOException) {
+        if (signal?.isAborted == true) {
+            throw RequestAbortedException(signal.reason ?: "Operation aborted")
+        }
         throw IllegalStateException("$label failed: ${error.message ?: "network unavailable"}")
     } finally {
+        unsubscribe?.invoke()
         connection?.disconnect()
     }
 }

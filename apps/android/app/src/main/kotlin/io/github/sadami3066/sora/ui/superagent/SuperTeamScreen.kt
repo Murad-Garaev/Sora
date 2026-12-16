@@ -186,6 +186,15 @@ internal fun SuperTeamScreen(
         },
         modifier = modifier.testTag("super_team_screen"),
     ) {
+        if (!switchesEditable) {
+            DdNoticeBar(
+                text = stringResource(R.string.super_team_readonly_offline),
+                tone = DdNoticeTone.WARNING,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = DdSpacing.ScreenHorizontal, vertical = DdSpacing.Xs),
+            )
+        }
         refreshError?.let { err ->
             DdNoticeBar(
                 text = err,

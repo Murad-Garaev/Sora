@@ -2,6 +2,7 @@ package io.github.sadami3066.sora.graph
 
 import android.content.Context
 import io.github.sadami3066.sora.conversation.ConversationStore
+import io.github.sadami3066.sora.data.DownloadRouteSelector
 import io.github.sadami3066.sora.data.SkillRepository
 import io.github.sadami3066.sora.plugin.manager.PluginManagerFacade
 import io.github.sadami3066.sora.runtime.AgentRuntimeHost
@@ -32,4 +33,5 @@ internal class ServiceGraphDeps(
     val hostEnvironment: HostEnvironmentProvider,
     val devPackagesCwd: () -> String,
     val devPackagesReady: () -> Boolean,
+    val downloadRouteSelector: DownloadRouteSelector,
 )

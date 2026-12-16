@@ -162,7 +162,8 @@ class TimerToolsTest {
                         triggerType = "daily",
                         time = "09:00",
                         enabled = enabled,
-                        targetBotId = "builder",
+                        targetBotId = targetBotRef ?: "builder",
+                        targetMemberBotRefs = targetMemberBotRefs,
                     ),
                     deviceId = "dev-desktop",
                     deviceName = "Desktop",
@@ -241,5 +242,40 @@ class TimerToolsTest {
         val del = tool.execute("f3", buildJsonObject { put("action", "delete"); put("id", movedId) }, null, null).json()
         assertEquals(true, del.getValue("deleted").jsonPrimitive.boolean)
         assertEquals(movedId, deletedId)
+
+        // Group timer target + targetMemberBotRefs subset creation & listing
+        val grpCreated = tool.execute(
+            "f-grp-create",
+            buildJsonObject {
+                put("action", "create")
+                put("name", "Team Standup")
+                put("prompt", "Share status")
+                put("frequency", "cron")
+                put("cron", "30 9 * * *")
+                put("botId", "group:grp_alpha")
+                put(
+                    "targetMemberBotRefs",
+                    kotlinx.serialization.json.buildJsonArray {
+                        add(JsonPrimitive("bot:dev-pc:home"))
+                        add(JsonPrimitive("bot:dev-phone:home"))
+                    },
+                )
+            },
+            null,
+            null,
+        )
+        assertNull(grpCreated.text(), grpCreated.isError)
+        val grpJson = grpCreated.json()
+        assertEquals("group", grpJson.getValue("target").jsonPrimitive.content)
+        assertEquals("grp_alpha", grpJson.getValue("groupId").jsonPrimitive.content)
+        assertEquals(
+            listOf("bot:dev-pc:home", "bot:dev-phone:home"),
+            grpJson.getValue("targetMemberBotRefs").jsonArray.map { it.jsonPrimitive.content },
+        )
+        val listedWithGrp = tool.execute("f-grp-list", buildJsonObject { put("action", "list") }, null, null).json()
+        val listedGrp = listedWithGrp.getValue("timers").jsonArray
+            .map { it.jsonObject }
+            .first { it["id"]?.jsonPrimitive?.content == grpJson.getValue("id").jsonPrimitive.content }
+        assertEquals("grp_alpha", listedGrp.getValue("groupId").jsonPrimitive.content)
     }
 }

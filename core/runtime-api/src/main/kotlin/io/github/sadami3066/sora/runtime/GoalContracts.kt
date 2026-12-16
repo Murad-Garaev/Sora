@@ -18,6 +18,7 @@ data class Goal(
     val roundsStarted: Int,
     val maxRounds: Int,
     val blockedReason: String? = null,
+    val completionSummary: String? = null,
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
 )
@@ -41,6 +42,7 @@ data class GoalTerminalEvent(
     val objective: String,
     val completed: Boolean,
     val blockedReason: String? = null,
+    val summary: String? = null,
 )
 
 interface GoalController {

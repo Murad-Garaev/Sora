@@ -14,6 +14,7 @@ import { AnsweredAskCard } from "./AskQuestionCard";
 import { MarkdownView } from "./MarkdownView";
 import { PresentCard } from "./PresentCard";
 import { InlineTodoCard } from "./TodoPanel";
+import { useScopedSelection } from "./useScopedSelection";
 
 function SummaryCard({ summary }: { summary: NonNullable<ChatTurn["summary"]> }) {
   const { t } = useI18n();
@@ -167,6 +168,14 @@ export const TurnItem = memo(function TurnItem({
   const [copied, setCopied] = useState(false);
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const {
+    containerRef,
+    selectedText,
+    captureSelection,
+    handleMenuOpenChange,
+    resolveCopyText,
+    resolveQuoteText,
+  } = useScopedSelection();
 
   useEffect(() => {
     return () => {
@@ -303,11 +312,17 @@ export const TurnItem = memo(function TurnItem({
     const elementImageChips = browserComments
       ? turn.attachments.filter((chip) => /^element-\d+\.png$/i.test(chip.name))
       : [];
+    const userCopyText = displayText || turn.rawText;
+    const userContextCopy = resolveCopyText(userCopyText);
+    const userContextQuote = resolveQuoteText(userCopyText, 140);
 
     return (
       <ContextMenu
+        onOpenChange={handleMenuOpenChange}
         trigger={
           <div
+            ref={containerRef}
+            onContextMenuCapture={captureSelection}
             data-ui-id="ChatTurn > User"
             className="pi-user-turn group flex flex-col items-end gap-1.5 py-2"
           >
@@ -443,7 +458,7 @@ export const TurnItem = memo(function TurnItem({
               </div>
             )}
 
-            {(turn.rawText ||
+            {(userCopyText ||
               turn.timestamp ||
               (canRewind && onRewindTurn && userTurnIndex !== undefined)) && (
               <div
@@ -466,12 +481,12 @@ export const TurnItem = memo(function TurnItem({
                     </time>
                   </Tooltip>
                 )}
-                {turn.rawText && (
+                {userCopyText && (
                   <>
                     <button
                       type="button"
                       onClick={() => {
-                        void navigator.clipboard?.writeText(turn.rawText);
+                        void navigator.clipboard?.writeText(userCopyText);
                         setCopied(true);
                         if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
                         copyTimerRef.current = setTimeout(() => setCopied(false), 1200);
@@ -484,7 +499,7 @@ export const TurnItem = memo(function TurnItem({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onQuote(turn.rawText.slice(0, 140))}
+                      onClick={() => onQuote(userCopyText.slice(0, 140))}
                       aria-label={t("chat.quote")}
                       title={t("chat.quote")}
                       className="flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--pi-hover)]"
@@ -512,17 +527,19 @@ export const TurnItem = memo(function TurnItem({
         <ContextMenuItem
           icon={<BrandIcon name="action/copy" size={14} />}
           label={t("chat.copy")}
-          disabled={!turn.rawText}
+          disabled={!userContextCopy && !selectedText}
           onSelect={() => {
-            if (turn.rawText) void navigator.clipboard?.writeText(turn.rawText);
+            const text = resolveCopyText(userCopyText);
+            if (text) void navigator.clipboard?.writeText(text);
           }}
         />
         <ContextMenuItem
           icon={<BrandIcon name="action/quote" size={14} />}
           label={t("chat.quote")}
-          disabled={!turn.rawText}
+          disabled={!userContextQuote && !selectedText}
           onSelect={() => {
-            if (turn.rawText) onQuote(turn.rawText.slice(0, 140));
+            const text = resolveQuoteText(userCopyText, 140);
+            if (text) onQuote(text);
           }}
         />
         {canRewind && onRewindTurn && userTurnIndex !== undefined && (
@@ -536,10 +553,19 @@ export const TurnItem = memo(function TurnItem({
     );
   }
 
+  const assistantContextCopy = resolveCopyText(copyText);
+  const assistantContextQuote = resolveQuoteText(copyText, 140);
+
   return (
     <ContextMenu
+      onOpenChange={handleMenuOpenChange}
       trigger={
-        <div data-ui-id="ChatTurn > Assistant" className="group py-2">
+        <div
+          ref={containerRef}
+          onContextMenuCapture={captureSelection}
+          data-ui-id="ChatTurn > Assistant"
+          className="group py-2"
+        >
       {(turn.notices.length > 0 || turn.reminder) && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {turn.notices.map((n, i) => (
@@ -696,17 +722,19 @@ export const TurnItem = memo(function TurnItem({
       <ContextMenuItem
         icon={<BrandIcon name="action/copy" size={14} />}
         label={t("chat.copy")}
-        disabled={!copyText}
+        disabled={!assistantContextCopy && !selectedText}
         onSelect={() => {
-          if (copyText) void navigator.clipboard?.writeText(copyText);
+          const text = resolveCopyText(copyText);
+          if (text) void navigator.clipboard?.writeText(text);
         }}
       />
       <ContextMenuItem
         icon={<BrandIcon name="action/quote" size={14} />}
         label={t("chat.quote")}
-        disabled={!copyText}
+        disabled={!assistantContextQuote && !selectedText}
         onSelect={() => {
-          if (copyText) onQuote(copyText.slice(0, 140));
+          const text = resolveQuoteText(copyText, 140);
+          if (text) onQuote(text);
         }}
       />
     </ContextMenu>

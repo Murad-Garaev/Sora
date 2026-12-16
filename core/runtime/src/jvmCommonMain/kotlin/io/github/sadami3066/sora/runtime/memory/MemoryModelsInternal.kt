@@ -40,7 +40,6 @@ internal enum class DispatchJobKind(val wire: String, val defaultPriority: Int) 
     SESSION_IDLE("SESSION_IDLE", 50),
     SESSION_COMPACT("SESSION_COMPACT", 50),
     SESSION_CLOSE("SESSION_CLOSE", 50),
-    MIGRATION_REHYDRATE("MIGRATION_REHYDRATE", 30),
     SLEEP_CONSOLIDATE("SLEEP_CONSOLIDATE", 10),
     ;
 
@@ -49,7 +48,6 @@ internal enum class DispatchJobKind(val wire: String, val defaultPriority: Int) 
             "DISPATCH_INTENT" -> DISPATCH_INTENT
             "SESSION_COMPACT" -> SESSION_COMPACT
             "SESSION_CLOSE" -> SESSION_CLOSE
-            "MIGRATION_REHYDRATE" -> MIGRATION_REHYDRATE
             "SLEEP_CONSOLIDATE" -> SLEEP_CONSOLIDATE
             else -> SESSION_IDLE
         }

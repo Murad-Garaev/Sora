@@ -129,7 +129,10 @@ internal fun Route.installRemoteDeviceRoutes(controller: SoraController) {
         ) {
             call.respond(
                 HttpStatusCode.Conflict,
-                ApiErrorResponse("当前设备正作为 Super 主设备，请先切换主设备后再关闭远程访问"),
+                ApiErrorResponse(
+                    error = "当前设备正作为 Super 主设备，请先切换主设备后再关闭远程访问",
+                    code = "super_host_active",
+                ),
             )
             return@put
         }

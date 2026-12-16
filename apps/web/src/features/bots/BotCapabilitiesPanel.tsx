@@ -802,10 +802,6 @@ export function BotCapabilitiesPanel({
                       >
                         {items.map((item) => {
                           const checked = item.available && !disabledBaseSet.has(item.id);
-                          const warningSubtitle =
-                            !item.available && item.id === "system_shell"
-                              ? t("bot.toolsScreenPermission")
-                              : null;
                           const isElevated = item.risk === "privileged";
                           return (
                             <div
@@ -839,14 +835,6 @@ export function BotCapabilitiesPanel({
                                     </span>
                                   )}
                                 </div>
-                                {warningSubtitle && (
-                                  <div
-                                    className="text-[11.5px]"
-                                    style={{ color: "var(--pi-ink-tertiary)" }}
-                                  >
-                                    {warningSubtitle}
-                                  </div>
-                                )}
                               </div>
                               <Switch
                                 ariaLabel={t(

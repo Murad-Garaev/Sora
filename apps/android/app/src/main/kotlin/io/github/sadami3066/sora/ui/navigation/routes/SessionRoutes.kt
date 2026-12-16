@@ -482,6 +482,14 @@ internal fun WorkspaceSettingsRoute(
                 ) {
                     is RemoteAdminResult.Ok -> {
                         chatViewModel.refreshWorkspaces()
+                        if (!dependencies.superRuntime.hostStatus.value.isReadOnlyOffline) {
+                            runCatching {
+                                dependencies.superRuntime.setBotEnabledInSuper(
+                                    SuperRuntime.canonicalBotRef(remote.deviceId, remote.botId),
+                                    enabled,
+                                )
+                            }
+                        }
                         Result.success(Unit)
                     }
                     is RemoteAdminResult.Error ->
@@ -605,6 +613,16 @@ internal fun WorkspaceSettingsRoute(
         },
         onUpdateSuperEnabled = { enabled ->
             chatViewModel.updateWorkspaceSuperEnabled(workspaceId, enabled)
+            if (!dependencies.superRuntime.hostStatus.value.isReadOnlyOffline) {
+                scope.launch {
+                    runCatching {
+                        dependencies.superRuntime.setBotEnabledInSuper(
+                            SuperRuntime.canonicalBotRef(selfDeviceId, workspaceId),
+                            enabled,
+                        )
+                    }
+                }
+            }
         },
         selfDeviceId = selfDeviceId,
         localDeviceName = localDeviceName,

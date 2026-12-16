@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.runtime
 
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
+import io.github.sadami3066.sora.sdk.agent.ToolExecutionMode
 import io.github.sadami3066.sora.sdk.ai.TextContent
 import java.io.File
 import java.nio.file.Files
@@ -229,7 +230,7 @@ class LocalQueryToolsTest {
     }
 
     @Test
-    fun grepAbortsCatastrophicBacktrackingRegexWithinBudget() = runBlocking {
+    fun grepHandlesRe2LinearRegexSafelyAndReportsInvalidRegexError() = runBlocking {
         val dir = File(root, "grep-redos").apply { mkdirs() }
         val file = File(dir, "evil.txt").apply {
             writeText("a".repeat(60) + "!")
@@ -237,7 +238,7 @@ class LocalQueryToolsTest {
         val grepTool = soraGrepTool(FileSystem.SYSTEM)
         val started = System.currentTimeMillis()
         val result = grepTool.execute(
-            "g-redos",
+            "g-re2",
             buildJsonObject {
                 put("pattern", "((a|b|a)+)+c")
                 put("path", file.absolutePath)
@@ -246,9 +247,96 @@ class LocalQueryToolsTest {
             null,
         )
         val elapsedMs = System.currentTimeMillis() - started
-        assertTrue(result.isError == true)
-        assertTrue(result.textOutput().contains("literal=true"))
-        assertTrue("Expected fast bail-out, took ${elapsedMs}ms", elapsedMs < 2_000)
+        assertFalse(result.isError == true)
+        assertEquals("No matches found", result.textOutput())
+        assertTrue("Expected RE2 linear-time completion, took ${elapsedMs}ms", elapsedMs < 500)
+
+        val invalid = grepTool.execute(
+            "g-invalid",
+            buildJsonObject {
+                put("pattern", "[unclosed(")
+                put("path", file.absolutePath)
+            },
+            null,
+            null,
+        )
+        assertTrue(invalid.isError == true)
+        assertTrue(invalid.textOutput().contains("literal=true"))
+    }
+
+    @Test
+    fun grepSkips200KbSingleLineSafelySupportsBraceClassGlobsAndReportsDiagnostics() = runBlocking {
+        val dir = File(root, "grep-long").apply { mkdirs() }
+        File(dir, "session.jsonl").writeText("a".repeat(200_000) + "\n\"tool\":\"read_hit\"\n")
+        File(dir, "Main.kt").writeText("fun hit() = 1\n")
+        File(dir, "Notes.txt").writeText("hit in notes\n")
+        val unreadable = File(dir, "locked.kt").apply { writeText("hit locked\n") }
+        val fs = object : ForwardingFileSystem(FileSystem.SYSTEM) {
+            override fun source(file: Path): okio.Source {
+                if (file.toString() == unreadable.absolutePath) {
+                    throw java.io.IOException("permission denied")
+                }
+                return super.source(file)
+            }
+        }
+
+        val grepTool = soraGrepTool(fs)
+        assertEquals(ToolExecutionMode.Parallel, soraLsTool(fs).executionMode)
+        assertEquals(ToolExecutionMode.Parallel, grepTool.executionMode)
+        assertEquals(ToolExecutionMode.Parallel, soraFindTool(fs).executionMode)
+
+        val jsonlOut = grepTool.execute(
+            "g-jsonl",
+            buildJsonObject {
+                put("pattern", "read_hit")
+                put("path", File(dir, "session.jsonl").absolutePath)
+            },
+            null,
+            null,
+        ).textOutput()
+        assertTrue(jsonlOut.contains(":2: \"tool\":\"read_hit\""))
+        assertTrue(jsonlOut.contains("1 line(s) skipped"))
+
+        val noMatchOut = grepTool.execute(
+            "g-nomatch",
+            buildJsonObject {
+                put("pattern", "definitely_absent_xyz")
+                put("path", dir.absolutePath)
+            },
+            null,
+            null,
+        ).textOutput()
+        assertTrue(noMatchOut.contains("1 line(s) skipped"))
+        assertTrue(noMatchOut.contains("1 unreadable file(s) skipped"))
+
+        val globOut = grepTool.execute(
+            "g-glob",
+            buildJsonObject {
+                put("pattern", "hit")
+                put("path", dir.absolutePath)
+                put("glob", "[MN]*.{kt,md}")
+            },
+            null,
+            null,
+        ).textOutput()
+        assertEquals("${File(dir, "Main.kt").absolutePath}:1: fun hit() = 1", globOut)
+
+        var ticks = 0L
+        val timedOutGrep = soraGrepTool(
+            fs = FileSystem.SYSTEM,
+            timeoutMs = 1L,
+            clock = { ticks++ * 10L },
+        )
+        val timeoutOut = timedOutGrep.execute(
+            "g-timeout",
+            buildJsonObject {
+                put("pattern", "definitely_absent_xyz")
+                put("path", dir.absolutePath)
+            },
+            null,
+            null,
+        ).textOutput()
+        assertTrue(timeoutOut.contains("timed out"))
     }
 
     private fun AgentToolResult.textOutput(): String =

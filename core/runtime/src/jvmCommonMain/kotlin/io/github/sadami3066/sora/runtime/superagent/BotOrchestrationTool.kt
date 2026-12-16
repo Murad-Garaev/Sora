@@ -60,7 +60,9 @@ private const val BOT_ACTION_DISMISS = "dismiss"
 
 private const val DEFAULT_INSPECT_TAIL = 30
 private const val MAX_INSPECT_TAIL = 200
-private const val MAX_TOOL_OUTPUT_PREVIEW = 320
+private const val DEFAULT_INSPECT_MAX_CHARS = 1500
+private const val MIN_INSPECT_MAX_CHARS = 100
+private const val MAX_INSPECT_MAX_CHARS = 8000
 private const val MAX_TOOL_ARGS_PREVIEW = 180
 
 private val ISO_TIME_FORMATTER: DateTimeFormatter =
@@ -105,6 +107,13 @@ private val botToolParameters: JsonObject = buildJsonObject {
             put("default", DEFAULT_INSPECT_TAIL)
             put("description", "How many recent conversation messages to return on inspect (default 30)")
         }
+        putJsonObject("maxChars") {
+            put("type", "integer")
+            put("minimum", MIN_INSPECT_MAX_CHARS)
+            put("maximum", MAX_INSPECT_MAX_CHARS)
+            put("default", DEFAULT_INSPECT_MAX_CHARS)
+            put("description", "Maximum characters per message preview on inspect (default $DEFAULT_INSPECT_MAX_CHARS, max $MAX_INSPECT_MAX_CHARS)")
+        }
         putJsonObject("requestId") {
             put("type", "string")
             put("description", "Pending ask_user_question requestId from [Bot waiting-input timeout] on answer/dismiss")
@@ -139,7 +148,7 @@ internal val BOT_TOOL_GUIDELINES: List<String> = listOf(
 
 fun botOrchestrationTool(gateway: BotOrchestrationGateway): CodingTool = CodingTool(
     name = "bot",
-    description = "Discover Bots, inspect their conversations, and dispatch/steer/stop tasks directly on any enabled Bot across devices.",
+    description = "Discover Bots (action=list), inspect recent conversations (action=inspect), and dispatch/steer/stop/compact/answer tasks across devices.",
     parameters = botToolParameters,
     label = "bot",
     promptGuidelines = BOT_TOOL_GUIDELINES,
@@ -156,8 +165,11 @@ fun botOrchestrationTool(gateway: BotOrchestrationGateway): CodingTool = CodingT
 
                 BOT_ACTION_SEND -> {
                     val bot = args.requiredArgString("bot")
-                    val message = args.requiredArgString("message")
+                    val message = args.optionalArgString("message").orEmpty()
                     val attachments = args.optionalStringList("attachments")
+                    require(message.isNotBlank() || attachments.isNotEmpty()) {
+                        "message or attachments must not be empty"
+                    }
                     val record = gateway.sendToBot(bot, message, attachments)
                     val verb = if (record.status.name == "QUEUED") "queued" else "started"
                     textResult(
@@ -188,8 +200,10 @@ fun botOrchestrationTool(gateway: BotOrchestrationGateway): CodingTool = CodingT
                 BOT_ACTION_INSPECT -> {
                     val bot = args.requiredArgString("bot")
                     val tail = (args.intArg("tail") ?: DEFAULT_INSPECT_TAIL).coerceIn(1, MAX_INSPECT_TAIL)
+                    val maxChars = (args.intArg("maxChars") ?: DEFAULT_INSPECT_MAX_CHARS)
+                        .coerceIn(MIN_INSPECT_MAX_CHARS, MAX_INSPECT_MAX_CHARS)
                     val result = gateway.inspectBot(bot, tail)
-                    textResult(formatInspectResult(result))
+                    textResult(formatInspectResult(result, maxChars))
                 }
 
                 BOT_ACTION_COMPACT -> {
@@ -275,7 +289,7 @@ private fun formatBotList(
     }
 }
 
-private fun formatInspectResult(result: BotInspectResult): String = buildString {
+private fun formatInspectResult(result: BotInspectResult, maxChars: Int = DEFAULT_INSPECT_MAX_CHARS): String = buildString {
     append("Bot: ").append(result.botName).append(" (").append(result.botRef).append(")\n")
     append("Busy: ").append(if (result.busy) "yes" else "no")
     result.activeStepText?.takeIf { it.isNotBlank() }?.let { append(" | step=").append(it) }
@@ -295,8 +309,9 @@ private fun formatInspectResult(result: BotInspectResult): String = buildString 
         result.historyMessages.forEach { msg ->
             val role = msg.role.name.lowercase(Locale.ROOT)
             val ts = if (msg.startedAt > 0L) " [${ISO_TIME_FORMATTER.format(Instant.ofEpochMilli(msg.startedAt))}]" else ""
-            val body = msg.text.trim().take(MAX_TOOL_OUTPUT_PREVIEW)
-            if (body.isNotEmpty()) {
+            val rawText = msg.text.trim()
+            if (rawText.isNotEmpty()) {
+                val body = truncateWithLengthNotice(rawText, maxChars)
                 append("[$role$ts] ").append(body).append('\n')
             } else if (msg.steps.isNotEmpty()) {
                 append("[$role$ts] (${msg.steps.size} steps)\n")
@@ -306,6 +321,9 @@ private fun formatInspectResult(result: BotInspectResult): String = buildString 
         append("\n(No conversation messages yet.)\n")
     }
 }.trimEnd()
+
+private fun truncateWithLengthNotice(text: String, maxChars: Int): String =
+    if (text.length <= maxChars) text else "${text.take(maxChars)}... [truncated, total ${text.length} chars]"
 
 private fun JsonObject.requiredArgString(name: String): String =
     optionalArgString(name) ?: throw IllegalArgumentException("Missing required argument: $name")

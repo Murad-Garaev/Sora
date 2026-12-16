@@ -399,6 +399,7 @@ internal class RuntimePool(
                     }
                     draftHandleToRefresh?.let { draft ->
                         runCatching { syncHandleModel(draft, forceDefaultForDraft = true) }
+                        runCatching { draft.session.refreshTools() }
                         runCatching { mcp.reloadHandle(draft) }
                     }
                 } finally {

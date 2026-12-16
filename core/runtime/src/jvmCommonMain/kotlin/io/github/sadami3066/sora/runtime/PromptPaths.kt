@@ -13,11 +13,20 @@ internal fun buildPathsSection(
     mounts: List<StorageMountInfo>,
     readOnly: Boolean = false,
     sharedStorageRoot: String? = PUBLIC_STORAGE_ROOT,
+    extraSkillDirs: List<String> = emptyList(),
 ): String = buildString {
+    val extraSkillsSuffix = if (extraSkillDirs.isEmpty()) {
+        ""
+    } else {
+        " (also checks: ${extraSkillDirs.joinToString(", ")})"
+    }
     if (!readOnly) {
-        appendLine("Skills: $skillsDir.")
+        appendLine("Skills: $skillsDir$extraSkillsSuffix.")
         appendLine("App data: $appDataDir. Shell and file tools use these real paths.")
     } else {
+        if (extraSkillDirs.isNotEmpty()) {
+            appendLine("Cross-harness skill directories: ${extraSkillDirs.joinToString(", ")}.")
+        }
         appendLine("App data: $appDataDir. Read-only query tools (read, ls, grep, find) use explicit absolute paths.")
     }
     if (sharedStorage && !sharedStorageRoot.isNullOrBlank()) {

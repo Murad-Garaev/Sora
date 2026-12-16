@@ -57,6 +57,7 @@ import io.github.sadami3066.sora.runtime.miniappLookup
 import io.github.sadami3066.sora.runtime.miniappTools
 import io.github.sadami3066.sora.runtime.presentTool
 import io.github.sadami3066.sora.runtime.systemShellTool
+import io.github.sadami3066.sora.runtime.host.systemShellTier
 import io.github.sadami3066.sora.runtime.timerTools
 import io.github.sadami3066.sora.service.LinuxJobRunner
 import io.github.sadami3066.sora.service.MemoryDreamScheduler
@@ -171,7 +172,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                 ),
             )
         }
-        if (deps.hostEnvironment.current().system != null && policy.isBaseToolEnabled("system_shell")) {
+        if (deps.hostEnvironment.current().system != null) {
             add(systemShellTool { deps.hostEnvironment.current().system })
         }
         if (policy.isBaseToolEnabled("todo_write")) {
@@ -606,6 +607,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
             scope = deps.scope,
             selfDeviceIdProvider = deps.selfDeviceIdProvider,
             groupReminderDelivery = deps.groupReminderDelivery,
+            groupGateway = resolvedGroupGateway,
             settingsProvider = ::currentSuperSettings,
             settingsUpdater = { next ->
                 val normalized = next.normalized()
@@ -635,7 +637,12 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                         extraTools = { webTools(webProvider) + arrangeTools(arrangeCalendar) },
                         botGateway = gateway,
                         botTargetValidator = { targetBotId ->
-                            runCatching { host.workspaces().any { it.id == targetBotId } }.getOrDefault(false)
+                            val gid = SuperRuntime.groupIdFromTimerTarget(targetBotId)
+                            if (gid != null) {
+                                resolvedGroupGateway?.currentGroups()?.any { it.id == gid } == true
+                            } else {
+                                runCatching { host.workspaces().any { it.id == targetBotId } }.getOrDefault(false)
+                            }
                         },
                         cardExists = cardExists,
                         artifactResolver = artifactResolver,
@@ -649,7 +656,12 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                                 binding = binding,
                                 scope = TimerToolScope.SORA_AND_BOTS,
                                 botTargetValidator = { targetBotId ->
-                                    runCatching { host.workspaces().any { it.id == targetBotId } }.getOrDefault(false)
+                                    val gid = SuperRuntime.groupIdFromTimerTarget(targetBotId)
+                                    if (gid != null) {
+                                        resolvedGroupGateway?.currentGroups()?.any { it.id == gid } == true
+                                    } else {
+                                        runCatching { host.workspaces().any { it.id == targetBotId } }.getOrDefault(false)
+                                    }
                                 },
                                 hasCalendarTool = true,
                                 federatedGateway = deps.federatedTimerGateway(),
@@ -803,7 +815,9 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
         val allSkills = installedSkills().map { it.name }.sorted()
         val enabledPlugins = deps.pluginManager().state.value.plugins.filter { it.enabled }
         val allMcp = installedMcpServers().sorted()
-        val screenCapable = deps.hostEnvironment.current().capabilities.hasScreenControl
+        val currentEnv = deps.hostEnvironment.current()
+        val screenCapable = currentEnv.capabilities.hasScreenControl
+        val systemShellTier = currentEnv.systemShellTier()
         val busySessions = host.busySessionIds.value
         val localWorkspaces = host.workspaces().filter { it.remote == null }
         botSandboxCwdById = localWorkspaces.associate { it.id to it.cwd }
@@ -834,6 +848,7 @@ internal class RuntimeGraph(private val deps: RuntimeGraphDeps) {
                     memoryDispatch = policy.effectiveMemoryDispatch(),
                     memoryScope = policy.effectiveMemoryScope(),
                     disabledBaseTools = policy.disabledBaseTools.sorted(),
+                    systemShell = systemShellTier,
                 ),
                 enabledInSuper = ws.enabledInSuper && botDispatchTracker.isBotEnabled(canonicalRef, selfId),
                 defaultModel = ws.defaultModel,

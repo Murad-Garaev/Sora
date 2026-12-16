@@ -148,6 +148,7 @@
     <string name="super_host_offline">Offline</string>
     <string name="super_host_need_online">Device must be online to become host</string>
     <string name="super_host_need_update">Update Sora on this device first</string>
+    <string name="super_host_remote_disabled">Remote access is turned off on this device</string>
     <string name="super_host_switching">Switching Sora host…</string>
     <string name="super_host_offline_banner">Host “%1$s” is offline. Viewing cached history.</string>
     <string name="super_host_retry">Retry</string>
@@ -159,5 +160,12 @@
     <string name="super_host_offline_takeover_body">The previous host is offline. “%1$s” will continue from the most recently synced history. Continue?</string>
     <string name="super_host_confirm_switch">Set as host</string>
     <string name="super_host_model_fallback">Previous model (%1$s) isn\'t configured on this device. Switched to the default model.</string>
+    <string name="super_host_mesh_upgrade_notice">These online devices are running an older version; update them for full cross-device sync: %1$s</string>
+    <string name="super_host_syncing_snapshot">Syncing Sora state from backup…</string>
+    <string name="super_host_sync_failed">Failed to sync Sora state after retries.</string>
+    <string name="super_host_force_takeover">Force start</string>
+    <string name="super_host_force_takeover_title">Start without recent backup?</string>
+    <string name="super_host_force_takeover_body">Could not download the latest backup from Relay. Starting anyway will continue from local state on this device.</string>
+    <string name="super_team_readonly_offline">Super host is offline or switching; team toggles are read-only.</string>
     <string name="super_app_icon_section">App icon</string>
 </resources>

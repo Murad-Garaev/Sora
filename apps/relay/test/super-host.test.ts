@@ -517,4 +517,30 @@ describe('Super Host coordination and snapshots', () => {
     expect(hostAfter.superHost?.deviceId).toBe(devB.deviceId)
     expect(hostAfter.superHost?.epoch).toBeGreaterThanOrEqual(3)
   })
+
+  it('fails over or clears super host when current host drops super-host capability on re-hello', async () => {
+    const h = await startHarness()
+    const devA = await enrollDevice(h, 'Phone A', 'android', 'cap-drop-a')
+    const devB = await enrollDevice(h, 'Desktop B', 'desktop', 'cap-drop-b')
+
+    const { client: wsA, helloOk: helloA } = await connectWs(h, devA, [...RELAY_CAPABILITIES])
+    expect(helloA.superHost?.deviceId).toBe(devA.deviceId)
+    const { client: wsB } = await connectWs(h, devB, [...RELAY_CAPABILITIES])
+
+    // devA reconnects/re-hellos without 'super-host': must fail over to online devB
+    const wsA2 = await connectWs(h, devA, ['remote-bot'])
+    expect(wsA2.helloOk.superHost?.deviceId).toBe(devB.deviceId)
+    expect(wsA2.helloOk.superHost?.epoch).toBe(helloA.superHost!.epoch + 1)
+    const failoverBroadcast = await wsB.nextFrame((f) => f.type === 'super_host_changed')
+    expect(failoverBroadcast.type === 'super_host_changed' && failoverBroadcast.superHost?.deviceId).toBe(devB.deviceId)
+
+    // devB then drops 'super-host' with no other eligible host online: superHost becomes null
+    const wsB2 = await connectWs(h, devB, ['remote-bot'])
+    expect(wsB2.helloOk.superHost).toBeNull()
+    const clearedBroadcast = await wsA2.client.nextFrame(
+      (f) => f.type === 'super_host_changed' && f.superHost === null,
+    )
+    expect(clearedBroadcast.type === 'super_host_changed' && clearedBroadcast.superHost).toBeNull()
+    void wsA
+  })
 })

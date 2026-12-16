@@ -12,6 +12,7 @@ import io.github.sadami3066.sora.remote.RemoteSessionRegistry
 import io.github.sadami3066.sora.runtime.MemoryAccessScope
 import io.github.sadami3066.sora.runtime.ModelConfig
 import io.github.sadami3066.sora.runtime.RuntimeWorkspace
+import io.github.sadami3066.sora.runtime.SuperHostMode
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import io.ktor.http.HttpStatusCode
@@ -70,6 +71,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                             intro = req.intro?.trim().orEmpty(),
                             platform = dev?.platform.orEmpty(),
                             customCwd = res.value.customCwd,
+                            enabledInSuper = req.enabledInSuper,
                         ),
                     )
                     call.respond(
@@ -180,6 +182,7 @@ internal fun Route.installBotRoutes(controller: SoraController) {
                                 avatar = if (req.clearAvatar) null else (res.value.avatar ?: remote.avatar),
                                 intro = if (req.clearIntro) "" else (req.intro?.trim() ?: remote.intro),
                                 customCwd = if (req.clearCustomCwd) null else (res.value.customCwd ?: remote.customCwd),
+                                enabledInSuper = req.enabledInSuper ?: remote.enabledInSuper,
                             ),
                             enabledInSuperOverride = req.enabledInSuper,
                         ),
@@ -236,9 +239,22 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             if (req.enabledInSuper != null) {
                 val selfId = controller.currentSelfDeviceId()
                 val canonicalRef = SuperRuntime.canonicalBotRef(selfId, updated.id)
-                runCatching {
-                    controller.botDispatchTracker.ensure()
-                    controller.botDispatchTracker.setBotEnabled(canonicalRef, req.enabledInSuper, selfId)
+                val mode = controller.superOrchestrator.hostStatus.value.mode
+                if (mode == SuperHostMode.LOCAL_STANDALONE || mode == SuperHostMode.LOCAL_HOST || mode == SuperHostMode.REMOTE_CLIENT) {
+                    runCatching {
+                        controller.superOrchestrator.ensureStarted()
+                        controller.superOrchestrator.setBotEnabledInSuper(canonicalRef, req.enabledInSuper)
+                    }.onFailure {
+                        runCatching {
+                            controller.botDispatchTracker.ensure()
+                            controller.botDispatchTracker.setBotEnabled(canonicalRef, req.enabledInSuper, selfId)
+                        }
+                    }
+                } else {
+                    runCatching {
+                        controller.botDispatchTracker.ensure()
+                        controller.botDispatchTracker.setBotEnabled(canonicalRef, req.enabledInSuper, selfId)
+                    }
                 }
             }
             if (controller.isRelayLiveInitialized) controller.relayLive.refreshBots()
@@ -583,12 +599,22 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             controller.botRegistry.updateBot(bot.id, enabledInSuper = req.superEnabled, byIdOnly = true)
             val selfId = controller.currentSelfDeviceId()
             val canonicalRef = SuperRuntime.canonicalBotRef(selfId, bot.id)
-            runCatching {
-                controller.botDispatchTracker.ensure()
-                controller.botDispatchTracker.setBotEnabled(canonicalRef, req.superEnabled, selfId)
-            }
-            if (controller.isSuperOrchestratorInitialized) {
-                runCatching { controller.superOrchestrator.refreshBlueprints() }
+            val mode = controller.superOrchestrator.hostStatus.value.mode
+            if (mode == SuperHostMode.LOCAL_STANDALONE || mode == SuperHostMode.LOCAL_HOST || mode == SuperHostMode.REMOTE_CLIENT) {
+                runCatching {
+                    controller.superOrchestrator.ensureStarted()
+                    controller.superOrchestrator.setBotEnabledInSuper(canonicalRef, req.superEnabled)
+                }.onFailure {
+                    runCatching {
+                        controller.botDispatchTracker.ensure()
+                        controller.botDispatchTracker.setBotEnabled(canonicalRef, req.superEnabled, selfId)
+                    }
+                }
+            } else {
+                runCatching {
+                    controller.botDispatchTracker.ensure()
+                    controller.botDispatchTracker.setBotEnabled(canonicalRef, req.superEnabled, selfId)
+                }
             }
         }
         controller.applyPolicyChangeForCwd(bot.cwd, emitRelaySync = true)

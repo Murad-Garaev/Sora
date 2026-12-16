@@ -158,4 +158,47 @@ class LocalGraphRetrieverTest {
             store.close()
         }
     }
+
+    @Test
+    fun preventsHubSpreadingActivationExplosionAcrossSelfHubAndHighDegreeEntities() = runBlocking {
+        val store = MemoryStore(rootDir, clock = { nowMs })
+        try {
+            store.ensure()
+            // Self hub "我" bridges query target "林夕" and unrelated target "量子计算大会"
+            store.upsertRelation("林夕", MemoryRelationTypes.FRIEND_OF, "我")
+            store.upsertRelation("我", MemoryRelationTypes.RELATED_TO, "量子计算大会")
+
+            // High-degree hub (> MAX_EXPANSION_DEGREE = 12) connecting "陈明" to 15 projects including "深海项目"
+            store.upsertRelation("陈明", MemoryRelationTypes.WORKS_AT, "总控中心")
+            for (i in 1..14) {
+                store.upsertRelation("总控中心", MemoryRelationTypes.RELATED_TO, "子模块$i")
+            }
+            val deepSeaEvent = store.saveEvent(
+                MemoryEventDraft(
+                    eventKind = MemoryEventKind.FACT,
+                    content = "深海项目下月在青岛海试",
+                    entities = listOf(MemoryEntityRef("子模块14", MemoryEntityTypes.PROJECT)),
+                    epistemicTier = MemoryEpistemicTier.USER_EXPLICIT,
+                    eventTime = nowMs,
+                ),
+            )
+            val quantumEvent = store.saveEvent(
+                MemoryEventDraft(
+                    eventKind = MemoryEventKind.COMMITMENT,
+                    content = "量子计算大会主题演讲彩排",
+                    entities = listOf(MemoryEntityRef("量子计算大会", MemoryEntityTypes.PROJECT)),
+                    epistemicTier = MemoryEpistemicTier.USER_EXPLICIT,
+                    eventTime = nowMs,
+                ),
+            )
+
+            val selfHubLeakHits = store.search(queries = listOf("林夕"), recordAccess = false)
+            assertFalse("Self hub '我' must not leak activation to unrelated entities", selfHubLeakHits.any { it.event.id == quantumEvent.id })
+
+            val highDegreeLeakHits = store.search(queries = listOf("陈明"), recordAccess = false)
+            assertFalse("High-degree hub (>12 neighbors) must not fan out to unrelated modules", highDegreeLeakHits.any { it.event.id == deepSeaEvent.id })
+        } finally {
+            store.close()
+        }
+    }
 }

@@ -313,6 +313,29 @@ class GoalToolsTest {
         registry.finishSession("other-session")
     }
 
+    @Test
+    fun completeActionPersistsCompletionSummary() = runTest {
+        val created = executeOk(
+            buildJsonObject {
+                put("action", "create")
+                put("objective", "完成重构与测试")
+            },
+        ).getValue("goal").jsonObject
+
+        val completed = executeOk(
+            buildJsonObject {
+                put("action", "complete")
+                put("goalId", created.getValue("id").jsonPrimitive.content)
+                put("revision", created.getValue("revision").jsonPrimitive.int)
+                put("summary", "所有单元测试通过并交付报告")
+            },
+        ).getValue("goal").jsonObject
+
+        assertEquals("所有单元测试通过并交付报告", completed.getValue("completionSummary").jsonPrimitive.content)
+        val persisted = service.goals.value.getValue(session.sessionId).goal
+        assertEquals("所有单元测试通过并交付报告", persisted.completionSummary)
+    }
+
     private suspend fun execute(args: JsonObject): io.github.sadami3066.sora.sdk.agent.AgentToolResult =
         tools.first { it.name == "goal" }.execute("call", args, null, null)
 

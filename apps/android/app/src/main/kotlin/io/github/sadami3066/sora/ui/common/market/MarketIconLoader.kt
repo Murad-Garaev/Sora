@@ -19,6 +19,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.sadami3066.sora.data.DownloadRouteSelector
 import io.github.sadami3066.sora.design.DdIcon
 import io.github.sadami3066.sora.design.DdIcons
 import io.github.sadami3066.sora.design.soraColors
@@ -52,6 +53,7 @@ internal fun pruneIconCache(dir: File, maxBytes: Long, keepBytes: Long) {
 internal class MarketIconLoader(
     context: Context,
     private val http: OkHttpClient = defaultHttpClient(),
+    private val routeSelector: DownloadRouteSelector? = null,
 ) {
     private val dir = File(File(context.applicationContext.filesDir, MarketDefaults.MARKET_DIR), "icons")
     private val cache = object : LruCache<String, ImageBitmap>(MAX_CACHE_BYTES) {
@@ -86,7 +88,7 @@ internal class MarketIconLoader(
 
     private suspend fun fetch(url: String): ImageBitmap? {
         val bitmap = withContext(Dispatchers.IO) {
-            runCatching { readFile(url) ?: download(url) }.getOrNull()
+            runCatching { readFile(url) }.getOrNull() ?: download(url)
         }
         if (bitmap != null) {
             synchronized(cache) { cache.put(url, bitmap) }
@@ -104,21 +106,32 @@ internal class MarketIconLoader(
         return decode(bytes)
     }
 
-    private fun download(url: String): ImageBitmap? = runCatching {
+    private suspend fun download(url: String): ImageBitmap? {
+        val urls = routeSelector?.selectUrlsFor(url) ?: listOf(url)
+        for (candidateUrl in urls) {
+            val bitmap = runCatching { downloadSingle(candidateUrl, cacheKeyUrl = url) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull()
+            if (bitmap != null) return bitmap
+        }
+        return null
+    }
+
+    private fun downloadSingle(url: String, cacheKeyUrl: String): ImageBitmap? {
         val request = Request.Builder().url(url).get().build()
         http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
+            if (!response.isSuccessful) return null
             val body = response.body
-            if (body.contentLength() > MAX_ICON_BYTES) return@use null
+            if (body.contentLength() > MAX_ICON_BYTES) return null
             val bytes = body.bytes()
-            if (bytes.size > MAX_ICON_BYTES) return@use null
-            val bitmap = decode(bytes) ?: return@use null
+            if (bytes.size > MAX_ICON_BYTES) return null
+            val bitmap = decode(bytes) ?: return null
             dir.mkdirs()
-            runCatching { fileFor(url).writeBytes(bytes) }
+            runCatching { fileFor(cacheKeyUrl).writeBytes(bytes) }
             pruneIconCache(dir, MAX_DISK_BYTES, KEEP_DISK_BYTES)
-            bitmap
+            return bitmap
         }
-    }.getOrNull()
+    }
 
     private fun decode(bytes: ByteArray): ImageBitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -146,7 +159,10 @@ internal class MarketIconLoader(
 
         fun shared(context: Context): MarketIconLoader =
             shared ?: synchronized(this) {
-                shared ?: MarketIconLoader(context.applicationContext).also { shared = it }
+                shared ?: MarketIconLoader(
+                    context = context.applicationContext,
+                    routeSelector = DownloadRouteSelector.shared(),
+                ).also { shared = it }
             }
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()

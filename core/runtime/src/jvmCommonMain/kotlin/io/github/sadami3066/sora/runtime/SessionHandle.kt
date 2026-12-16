@@ -54,6 +54,7 @@ interface SessionHandle {
     fun capabilityBaseline(): CapabilitySnapshot?
     suspend fun reloadMcp(servers: Map<String, McpServerConfig>)
     suspend fun reconnectMcp(server: String)
+    suspend fun refreshTools() {}
     fun mcpServers(): List<SessionMcpServerStatus>
     fun deferredMcpToolCount(): Int
 }

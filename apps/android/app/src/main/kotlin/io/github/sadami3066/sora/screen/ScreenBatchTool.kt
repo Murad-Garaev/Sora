@@ -153,7 +153,7 @@ private suspend fun runBatch(
                 put("steps", buildJsonArray {})
                 put("screen", initialScreen)
             }
-            return@withExecutionLock textResult(body.toString(), isError = false)
+            return@withExecutionLock textResult(body.toString(), isError = true)
         }
 
         var latestObserved: ScreenObserveResult? = initialObserved
@@ -262,7 +262,7 @@ private suspend fun runBatch(
             )
         }
 
-        val failed = stoppedReason == "step_failed"
+        val failed = stoppedReason != null && stoppedReason != "at_end"
         val body = buildJsonObject {
             put("ok", stoppedReason == null)
             put("completedSteps", completedCount)

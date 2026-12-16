@@ -260,13 +260,15 @@
     <string name="dev_remove">移除</string>
     <string name="dev_done">完成</string>
     <string name="dev_mirror_sheet_title">软件源</string>
-    <string name="dev_mirror_sheet_subtitle">选择下载 Linux 软件包的镜像站，可多选。</string>
     <string name="dev_mirror_apply">应用软件源</string>
-    <string name="dev_mirror_required">至少选择一个镜像</string>
+    <string name="dev_mirror_auto_name">自动选择（推荐）</string>
     <string name="dev_mirror_official_name">官方</string>
     <string name="dev_mirror_aliyun_name">阿里云</string>
     <string name="dev_mirror_tuna_name">清华镜像</string>
     <string name="dev_mirror_tencent_name">腾讯云</string>
+    <string name="dev_mirror_ustc_name">中科大镜像</string>
+    <string name="dev_mirror_huawei_name">华为云</string>
+    <string name="dev_mirror_nju_name">南京大学镜像</string>
     <string name="dev_mirror_apply_label">更新软件源</string>
     <string name="dev_stage_mirror">正在切换软件源…</string>
     <string name="dev_stage_download">正在下载 %1$s…</string>

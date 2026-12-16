@@ -27,8 +27,9 @@ object UpdatePolicy {
     const val RELEASE_REPO = "Sadami3066/Sora"
     const val LATEST_URL = "https://api.github.com/repos/$RELEASE_REPO/releases/latest"
     const val RELEASE_PAGE_URL = "https://github.com/$RELEASE_REPO/releases/latest"
-    const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    const val CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
     const val RETRY_INTERVAL_MS = 15L * 60L * 1000L
+    const val NETWORK_RECOVERY_COOLDOWN_MS = 30L * 1000L
     const val PAGE_REFRESH_INTERVAL_MS = 10L * 60L * 1000L
 
     private const val APK_PREFIX = "Sora-"
@@ -114,6 +115,20 @@ object UpdatePolicy {
         if (lastSuccessAt != null && now - lastSuccessAt < CHECK_INTERVAL_MS) return false
         if (lastAttemptAt != null && now - lastAttemptAt < RETRY_INTERVAL_MS) return false
         return true
+    }
+
+    fun shouldAutoCheckOnNetworkRestored(
+        now: Long,
+        lastSuccessAt: Long?,
+        lastAttemptAt: Long?,
+        inFlight: Boolean,
+        lastFailed: Boolean,
+    ): Boolean {
+        if (inFlight) return false
+        if (lastFailed || lastSuccessAt == null) {
+            return lastAttemptAt == null || now - lastAttemptAt >= NETWORK_RECOVERY_COOLDOWN_MS
+        }
+        return shouldAutoCheck(now, lastSuccessAt, lastAttemptAt, inFlight = false)
     }
 
     fun verifyDownload(

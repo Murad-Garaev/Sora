@@ -328,9 +328,11 @@ internal object MemoryGraphStorage {
         runId: String? = null,
         deviceId: String? = null,
     ): Pair<MemoryEntityRelation?, GuardDecision> {
+        val relType = MemoryRelationTypes.normalize(op.relationType)
+        val (inferredFromType, inferredToType) = inferEndpointEntityTypes(relType)
         val (fromEntity, _) = upsertEntity(
             conn = conn,
-            ref = MemoryEntityRef(name = op.fromEntityName, entityType = MemoryEntityTypes.TOPIC, domain = op.domain, sensitivity = op.sensitivity),
+            ref = MemoryEntityRef(name = op.fromEntityName, entityType = inferredFromType, domain = op.domain, sensitivity = op.sensitivity),
             actor = actor,
             nowMs = nowMs,
             runId = runId,
@@ -338,13 +340,12 @@ internal object MemoryGraphStorage {
         )
         val (toEntity, _) = upsertEntity(
             conn = conn,
-            ref = MemoryEntityRef(name = op.toEntityName, entityType = MemoryEntityTypes.TOPIC, domain = op.domain, sensitivity = op.sensitivity),
+            ref = MemoryEntityRef(name = op.toEntityName, entityType = inferredToType, domain = op.domain, sensitivity = op.sensitivity),
             actor = actor,
             nowMs = nowMs,
             runId = runId,
             deviceId = deviceId,
         )
-        val relType = MemoryRelationTypes.normalize(op.relationType)
         val existingId = conn.prepare(
             """
             SELECT id FROM entity_relations
@@ -364,9 +365,20 @@ internal object MemoryGraphStorage {
 
         if (existingId != null) {
             val existing = checkNotNull(getRelationById(conn, existingId))
+            if (actor != MemoryMutationActor.USER && (
+                    existing.epistemicTier == MemoryEpistemicTier.USER_PINNED ||
+                        (existing.epistemicTier.rank >= MemoryEpistemicTier.USER_EXPLICIT.rank &&
+                            op.epistemicTier.rank < existing.epistemicTier.rank)
+                    )
+            ) {
+                return existing to GuardDecision.Blocked(
+                    "Protected: inferred claim cannot overwrite user-explicit relation '${existing.id}'",
+                )
+            }
             val beforeJson = MemoryAuditSupport.relationSnapshotJson(conn, existingId)
             val mergedAttrs = existing.attributes + op.attributes
             val nextLabel = cleanLabel ?: existing.label
+            val nextValidUntil = op.validUntil ?: existing.validUntil
             val nextTier = if (op.epistemicTier.rank > existing.epistemicTier.rank) op.epistemicTier else existing.epistemicTier
             conn.prepare(
                 """
@@ -378,7 +390,7 @@ internal object MemoryGraphStorage {
             ).use { stmt ->
                 if (nextLabel == null) stmt.bindNull(1) else stmt.bindText(1, nextLabel)
                 stmt.bindText(2, MemoryJsonSupport.encodeStringMap(mergedAttrs))
-                if (op.validUntil == null) stmt.bindNull(3) else stmt.bindLong(3, op.validUntil)
+                if (nextValidUntil == null) stmt.bindNull(3) else stmt.bindLong(3, nextValidUntil)
                 stmt.bindText(4, nextTier.wire)
                 stmt.bindText(5, cleanDomain)
                 stmt.bindText(6, op.sensitivity.wire)
@@ -449,6 +461,30 @@ internal object MemoryGraphStorage {
         MemorySyncStorage.markDirty(conn, MemorySyncKind.RELATION, id, nowMs)
         MemoryStorage.invalidateContextCache(conn)
         return getRelationById(conn, id) to GuardDecision.Allowed
+    }
+
+    private fun inferEndpointEntityTypes(relationType: String): Pair<String, String> = when (relationType) {
+        MemoryRelationTypes.FAMILY_OF,
+        MemoryRelationTypes.PARTNER_OF,
+        MemoryRelationTypes.FRIEND_OF,
+        MemoryRelationTypes.COLLEAGUE_OF,
+        -> MemoryEntityTypes.PERSON to MemoryEntityTypes.PERSON
+
+        MemoryRelationTypes.LIVES_IN,
+        MemoryRelationTypes.LOCATED_IN,
+        -> MemoryEntityTypes.PERSON to MemoryEntityTypes.PLACE
+
+        MemoryRelationTypes.WORKS_AT,
+        MemoryRelationTypes.STUDIES_AT,
+        -> MemoryEntityTypes.PERSON to MemoryEntityTypes.ORGANIZATION
+
+        MemoryRelationTypes.PREFERS,
+        MemoryRelationTypes.DISLIKES,
+        MemoryRelationTypes.ALLERGIC_TO,
+        MemoryRelationTypes.OWNS,
+        -> MemoryEntityTypes.PERSON to MemoryEntityTypes.TOPIC
+
+        else -> MemoryEntityTypes.TOPIC to MemoryEntityTypes.TOPIC
     }
 
     fun invalidateRelation(

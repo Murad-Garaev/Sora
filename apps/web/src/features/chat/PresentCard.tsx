@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { IconBrowser, IconMovie } from "@tabler/icons-react";
-import type { PresentedItem } from "../../api/types";
+import type { HostDispatchedCardDto, PresentedItem } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSessionStore } from "../../stores/sessionStore";
+import { useSuperStore } from "../../stores/superStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
 import { Button } from "../../ui";
 import { BrandIcon } from "../shared/BrandAssets";
@@ -168,6 +169,96 @@ function ImageArtifactCard({
   );
 }
 
+function DispatchedCardRow({
+  sessionId,
+  item,
+}: {
+  sessionId: string;
+  item: PresentedItem;
+}) {
+  const client = useConnectionStore((s) => s.client);
+  const presentedCards = useSuperStore((s) => s.state?.presentedCards);
+  const cardId = item.id ?? "";
+  const storePayload = cardId ? presentedCards?.[cardId] : undefined;
+  const [fetchedCard, setFetchedCard] = useState<HostDispatchedCardDto | null>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!client || !cardId || sessionId !== "__super__" || storePayload !== undefined) return;
+    let cancelled = false;
+    void client
+      .getSuperCard(cardId)
+      .then((res) => {
+        if (!cancelled) setFetchedCard(res);
+      })
+      .catch(() => void 0);
+    return () => {
+      cancelled = true;
+    };
+  }, [cardId, client, sessionId, storePayload]);
+
+  const rawPayload = storePayload !== undefined ? storePayload : fetchedCard?.payload;
+  const payloadObj =
+    rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)
+      ? (rawPayload as Record<string, unknown>)
+      : null;
+  const title =
+    (payloadObj && typeof payloadObj.title === "string" && payloadObj.title.trim()) ||
+    fetchedCard?.title ||
+    item.title ||
+    item.name;
+  const toolLabel =
+    (payloadObj && typeof payloadObj.toolName === "string" && payloadObj.toolName.trim()) ||
+    fetchedCard?.toolName ||
+    "";
+  const outputPreview =
+    (payloadObj && typeof payloadObj.outputText === "string" && payloadObj.outputText.trim()) ||
+    fetchedCard?.outputText ||
+    (payloadObj ? JSON.stringify(payloadObj, null, 2) : "");
+
+  return (
+    <div
+      className="rounded-[14px] px-3.5 py-2.5"
+      style={{
+        background: "var(--pi-chrome)",
+        border: "1px solid var(--pi-canvas-border)",
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 text-left"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <BrandIcon name="file/plain" size={16} style={{ color: "var(--pi-accent)" }} />
+          <div className="min-w-0">
+            <div className="truncate text-[13px] font-medium" style={{ color: "var(--pi-ink)" }}>
+              {title}
+            </div>
+            {toolLabel && (
+              <div className="truncate text-[11px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                {toolLabel}
+              </div>
+            )}
+          </div>
+        </div>
+      </button>
+      {expanded && outputPreview && (
+        <pre
+          className="mt-2 max-h-60 overflow-auto rounded-[10px] p-2.5 text-[11.5px] whitespace-pre-wrap"
+          style={{
+            background: "var(--pi-code-bg)",
+            color: "var(--pi-ink-secondary)",
+            fontFamily: "var(--pi-font-mono)",
+          }}
+        >
+          {outputPreview}
+        </pre>
+      )}
+    </div>
+  );
+}
+
 export function PresentCard({
   sessionId,
   items,
@@ -203,6 +294,9 @@ export function PresentCard({
   return (
     <div className="my-2.5 space-y-2">
       {items.map((item, idx) => {
+        if (item.type === "card" && item.id) {
+          return <DispatchedCardRow key={`card-${item.id}-${idx}`} sessionId={sessionId} item={item} />;
+        }
         const hasTarget = Boolean(item.path || item.artifactId);
         if (item.type === "image" && hasTarget) {
           return (

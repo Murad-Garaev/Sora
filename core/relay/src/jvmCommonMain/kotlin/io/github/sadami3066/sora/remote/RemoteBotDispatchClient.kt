@@ -16,6 +16,7 @@ import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SessionUsage
 import io.github.sadami3066.sora.runtime.SuperRuntime
+import io.github.sadami3066.sora.runtime.logWarn
 import io.github.sadami3066.sora.runtime.superagent.RemoteBotDispatchGateway
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -69,6 +70,7 @@ class RemoteBotDispatchClient(
     private val resumeRoutes = ConcurrentHashMap<String, TrackedRoute>()
     private val trackedDispatches = ConcurrentHashMap<String, BotDispatchRecord>()
     private val settledMilestones = ConcurrentHashMap.newKeySet<String>()
+    private val lastResumeDeltaProgressMs = ConcurrentHashMap<String, Long>()
 
     init {
         scope.launch {
@@ -356,6 +358,22 @@ class RemoteBotDispatchClient(
         checkDispatchState(record)
     }
 
+    override suspend fun setBotEnabledInSuper(blueprint: BotBlueprint, enabled: Boolean) {
+        val params = buildJsonObject {
+            put("botId", blueprint.botId)
+            put("enabledInSuper", enabled)
+        }
+        when (val outcome = transport.callWithOutcome(blueprint.deviceId, "bot.manage.update", params)) {
+            is RemoteCallOutcome.Ok -> Unit
+            is RemoteCallOutcome.Failed -> {
+                logWarn(
+                    "RemoteBotDispatchClient",
+                    "Failed to sync enabledInSuper=$enabled for ${blueprint.ref}: ${outcome.error.message}",
+                )
+            }
+        }
+    }
+
     private suspend fun checkDispatchState(record: BotDispatchRecord) {
         if (settledMilestones.contains(record.dispatchId)) return
         if (record.deviceId !in transport.onlineDevices.value) return
@@ -416,12 +434,23 @@ class RemoteBotDispatchClient(
         if (dispatchActive || busy) {
             attachResumeWatch(record)
             val activeStepText = (res["activeStepText"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            val isProgress = !activeStepText.isNullOrBlank() && activeStepText != record.activeStepText
+            if (isProgress) {
+                trackedDispatches[record.dispatchId]?.let { prev ->
+                    trackedDispatches[record.dispatchId] = prev.copy(
+                        activeStepText = activeStepText,
+                        updatedAt = clock(),
+                        lastProgressAt = clock(),
+                    )
+                }
+            }
             _progressEvents.tryEmit(
                 BotDispatchProgressEvent.StatusChanged(
                     botRef = record.botRef,
                     dispatchId = record.dispatchId,
                     status = record.status,
                     activeStepText = activeStepText,
+                    isProgress = isProgress,
                 ),
             )
         } else {
@@ -576,12 +605,15 @@ class RemoteBotDispatchClient(
                         ?.let { runCatching { BotDispatchStatus.valueOf(it) }.getOrNull() }
                         ?: BotDispatchStatus.RUNNING
                     val activeStepText = (payload["activeStepText"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                    var isProgress = true
                     trackedDispatches[active.dispatchId]?.let { prev ->
+                        isProgress = status != prev.status ||
+                            (!activeStepText.isNullOrBlank() && activeStepText != prev.activeStepText)
                         trackedDispatches[active.dispatchId] = prev.copy(
                             status = status,
-                            activeStepText = activeStepText,
+                            activeStepText = activeStepText ?: prev.activeStepText,
                             updatedAt = clock(),
-                            lastProgressAt = clock(),
+                            lastProgressAt = if (isProgress) clock() else prev.lastProgressAt,
                         )
                     }
                     _progressEvents.tryEmit(
@@ -590,6 +622,7 @@ class RemoteBotDispatchClient(
                             dispatchId = active.dispatchId,
                             status = status,
                             activeStepText = activeStepText,
+                            isProgress = isProgress,
                         ),
                     )
                 }
@@ -637,16 +670,31 @@ class RemoteBotDispatchClient(
         }
 
         if (resume != null) {
+            val now = clock()
             when (type) {
+                "agent_start" -> {
+                    emitResumeProgress(resume, stepText = null, now = now)
+                }
+                "text_delta", "reasoning_delta" -> {
+                    val lastAt = lastResumeDeltaProgressMs[resume.dispatchId] ?: 0L
+                    if (now - lastAt >= RESUME_DELTA_PROGRESS_THROTTLE_MS) {
+                        lastResumeDeltaProgressMs[resume.dispatchId] = now
+                        emitResumeProgress(resume, stepText = null, now = now)
+                    }
+                }
                 "tool_call" -> {
                     val name = (event["name"] as? JsonPrimitive)?.contentOrNull ?: return
-                    _progressEvents.tryEmit(
-                        BotDispatchProgressEvent.StatusChanged(
-                            botRef = resume.botRef,
-                            dispatchId = resume.dispatchId,
-                            status = BotDispatchStatus.RUNNING,
-                            activeStepText = "Running $name",
-                        ),
+                    lastResumeDeltaProgressMs[resume.dispatchId] = now
+                    emitResumeProgress(resume, stepText = "Running $name", now = now)
+                }
+                "tool_result" -> {
+                    val name = (event["toolName"] as? JsonPrimitive)?.contentOrNull
+                        ?: (event["name"] as? JsonPrimitive)?.contentOrNull
+                    lastResumeDeltaProgressMs[resume.dispatchId] = now
+                    emitResumeProgress(
+                        resume,
+                        stepText = name?.let { "Completed $it" },
+                        now = now,
                     )
                 }
                 "approval_request" -> {
@@ -682,6 +730,26 @@ class RemoteBotDispatchClient(
         }
     }
 
+    private fun emitResumeProgress(route: TrackedRoute, stepText: String?, now: Long) {
+        trackedDispatches[route.dispatchId]?.let { prev ->
+            trackedDispatches[route.dispatchId] = prev.copy(
+                status = BotDispatchStatus.RUNNING,
+                activeStepText = stepText ?: prev.activeStepText,
+                updatedAt = now,
+                lastProgressAt = now,
+            )
+        }
+        _progressEvents.tryEmit(
+            BotDispatchProgressEvent.StatusChanged(
+                botRef = route.botRef,
+                dispatchId = route.dispatchId,
+                status = BotDispatchStatus.RUNNING,
+                activeStepText = stepText,
+                isProgress = true,
+            ),
+        )
+    }
+
     private fun emitTerminalMilestone(
         route: TrackedRoute,
         kind: String,
@@ -689,6 +757,7 @@ class RemoteBotDispatchClient(
     ) {
         if (!settledMilestones.add(route.dispatchId)) return
         trackedDispatches.remove(route.dispatchId)
+        lastResumeDeltaProgressMs.remove(route.dispatchId)
         val ts = (payload["timestamp"] as? JsonPrimitive)?.longOrNull ?: clock()
         val artifacts = (payload["artifacts"] as? JsonArray)
             ?.mapNotNull { el ->
@@ -751,6 +820,7 @@ class RemoteBotDispatchClient(
     private companion object {
         private const val DISPATCH_CALL_TIMEOUT_MS = 20_000L
         private const val COMPACT_TIMEOUT_MS = 60_000L
+        private const val RESUME_DELTA_PROGRESS_THROTTLE_MS = 5_000L
         private const val MAX_PROMPT_PREVIEW = 180
         private val ORPHAN_ERROR_CODES = setOf("bot_not_found", "session_not_found", "not_found")
     }

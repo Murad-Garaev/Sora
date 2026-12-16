@@ -6,7 +6,7 @@ outline: deep
 
 # Wire Protocol
 
-`@sora/protocol` (`packages/protocol`, version `0.1.3`) is the single definition of how Sora devices, the Desktop client, and the self-hosted Relay talk to each other. The package holds frame types, runtime validators, route-method validation, Memory v3 sync schemas, HTTP DTOs, and shared JSON vectors. The Kotlin clients mirror the same shapes in `core/relay/src/jvmCommonMain/.../RelayFrames.kt`.
+`@sora/protocol` (`packages/protocol`, version `0.1.4`) is the single definition of how Sora devices, the Desktop client, and the self-hosted Relay talk to each other. The package holds frame types, runtime validators, route-method validation, Memory v3 sync schemas, HTTP DTOs, and shared JSON vectors. The Kotlin clients mirror the same shapes in `core/relay/src/jvmCommonMain/.../RelayFrames.kt`.
 
 ## Transport and handshake
 

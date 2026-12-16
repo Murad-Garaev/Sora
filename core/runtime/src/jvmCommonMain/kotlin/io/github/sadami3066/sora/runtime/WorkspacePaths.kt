@@ -51,6 +51,7 @@ internal fun CodingTool.withAbsolutePaths(fs: FileSystem? = null): CodingTool {
         promptSnippet = original.promptSnippet,
         promptGuidelines = original.promptGuidelines.orEmpty() + ABSOLUTE_PATH_GUIDELINE,
         prepareArguments = ::prepare,
+        executionMode = original.executionMode,
         execute = { id, args, signal, update ->
             val prepared = prepare(args)
             if (name == "read" && fs != null) {

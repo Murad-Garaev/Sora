@@ -360,6 +360,107 @@ class PiSessionEngineScopeTest {
         }
     }
 
+    @Test
+    fun draftSessionRefreshToolsUpdatesSystemShellWithoutPersistingBranch() = runTest {
+        val root = Files.createTempDirectory("sora-draft-refresh").toFile()
+        val workspace = File(root, "workspace").apply { mkdirs() }
+        val agentDir = File(root, "agent").apply { mkdirs() }
+        var elevated = false
+        val shell = object : ShellExecutor {
+            override suspend fun run(command: String, timeoutSeconds: Long?, signal: RunSignal?): ShellResult =
+                ShellResult("sys:$command\n", 0)
+        }
+        val engine = PiSessionEngine(
+            workspace = workspace,
+            agentDir = agentDir,
+            credentials = credentials,
+            transport = transport,
+            shellExecutor = shell,
+            providers = ProviderCatalog(transport, credentials),
+            toolContext = AppToolContext(
+                questionCenter = QuestionCenter(),
+                extraToolFactories = listOf({ _, _ -> if (elevated) listOf(systemShellTool { shell }) else emptyList() }),
+            ),
+        )
+        try {
+            val draftFile = File(root, "draft-session.jsonl")
+            val handle = engine.create(draftFile.absolutePath, ModelConfig())
+            try {
+                assertFalse("system_shell" in handle.activeToolNames)
+                assertFalse(draftFile.exists() && draftFile.length() > 0L)
+
+                elevated = true
+                handle.refreshTools()
+
+                assertTrue("system_shell" in handle.activeToolNames)
+                assertFalse("refreshTools on draft must not create persisted session file", draftFile.exists() && draftFile.length() > 0L)
+
+                elevated = false
+                handle.refreshTools()
+                assertFalse("system_shell" in handle.activeToolNames)
+            } finally {
+                handle.closeWithoutMemory()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bashOmittedWhenUnavailableAndRunningJobsExcludedFromSystemPrompt() = runTest {
+        val root = Files.createTempDirectory("sora-prompt-hygiene").toFile()
+        val workspace = File(root, "workspace").apply { mkdirs() }
+        val agentDir = File(root, "agent").apply { mkdirs() }
+        var hasBash = false
+        val fakeEnvProvider = object : HostEnvironmentProvider {
+            override fun current() = FakeHostEnvironment(
+                capabilities = HostCapabilities(bashAvailable = hasBash),
+            )
+        }
+        val jobs = JobRegistry(
+            backgroundScope,
+            runner = BackgroundCommandRunner { _, _ -> kotlinx.coroutines.awaitCancellation() },
+            notifier = { _, _, _ -> },
+        )
+        val engine = PiSessionEngine(
+            workspace = workspace,
+            agentDir = agentDir,
+            credentials = credentials,
+            transport = transport,
+            hostEnvironment = fakeEnvProvider,
+            providers = ProviderCatalog(transport, credentials),
+            toolContext = AppToolContext(
+                questionCenter = QuestionCenter(),
+                jobRegistryProvider = { jobs },
+                supportsPlugins = false,
+            ),
+        )
+        try {
+            val noBashTools = engine.availableTools().map { it.name }
+            assertFalse("bash must be omitted when bashAvailable=false", "bash" in noBashTools)
+
+            hasBash = true
+            val withBashTools = engine.availableTools().map { it.name }
+            assertTrue("bash must be present when bashAvailable=true", "bash" in withBashTools)
+
+            val session = engine.createSession(
+                file = null,
+                config = ModelConfig(),
+                shellEnabled = true,
+                mcpEnabled = false,
+            )
+            try {
+                jobs.start(session.sessionId, "sleep 30", "bg-worker")
+                assertFalse("<running_jobs>" in session.systemPrompt)
+            } finally {
+                jobs.clearSession(session.sessionId)
+                session.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private suspend fun runTool(tool: CodingTool, args: JsonObject): String {
         val result: AgentToolResult = tool.execute("call", args, null, null)
         return result.content.filterIsInstance<TextContent>().joinToString("") { it.text }

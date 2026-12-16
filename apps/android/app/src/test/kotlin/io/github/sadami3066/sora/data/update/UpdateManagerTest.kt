@@ -1,5 +1,6 @@
 package io.github.sadami3066.sora.data.update
 
+import io.github.sadami3066.sora.data.DownloadRouteSelector
 import io.github.sadami3066.sora.sdk.ai.http.HttpRequest
 import io.github.sadami3066.sora.sdk.ai.http.HttpResponse
 import io.github.sadami3066.sora.sdk.ai.http.HttpTransport
@@ -54,6 +55,56 @@ class UpdateManagerTest {
         advanceUntilIdle()
 
         assertEquals(0, transport.requests.size)
+    }
+
+    @Test
+    fun autoCheckRespectsFourHourThrottleAndNetworkRestoredRecoversAfterFailure() = runTest {
+        val threeHoursMs = 3L * 60L * 60L * 1000L
+        val fiveHoursMs = 5L * 60L * 60L * 1000L
+        var now = System.currentTimeMillis()
+        assertFalse(
+            UpdatePolicy.shouldAutoCheck(
+                now = now,
+                lastSuccessAt = now - threeHoursMs,
+                lastAttemptAt = null,
+                inFlight = false,
+            ),
+        )
+        assertTrue(
+            UpdatePolicy.shouldAutoCheck(
+                now = now,
+                lastSuccessAt = now - fiveHoursMs,
+                lastAttemptAt = null,
+                inFlight = false,
+            ),
+        )
+
+        var shouldFail = true
+        val transport = FakeTransport { request ->
+            if (shouldFail) throw ConnectException("offline") else respond(200, latestJson("1.0.3"))
+        }
+        val store = FakeStore(
+            UpdateSnapshot(
+                lastSuccessAt = null,
+                lastAttemptAt = now - 60_000L,
+            ),
+        )
+        val manager = newManager(transport = transport, store = store)
+        advanceUntilIdle()
+
+        manager.checkManually()
+        advanceUntilIdle()
+        assertEquals(UpdateFailure.NETWORK, (manager.ui.value.phase as UpdatePhase.Failed).failure)
+
+        shouldFail = false
+        // Wait past 30s network-recovery cooldown would normally still be inside 15m failure retry,
+        // so simulate an old attempt while still within 15m retry isn't blocking when onNetworkValidated runs
+        store.snapshot = store.snapshot.copy(lastAttemptAt = System.currentTimeMillis() - 31_000L)
+        manager.onNetworkValidated()
+        advanceUntilIdle()
+
+        val phase = manager.ui.value.phase as UpdatePhase.Available
+        assertEquals("1.0.3", phase.release.versionName)
     }
 
     @Test
@@ -279,11 +330,71 @@ class UpdateManagerTest {
         assertFalse(apk.exists())
     }
 
+    @Test
+    fun downloadFailsOverAcrossRoutesOnFailureAndBadDigest() = runTest {
+        val primaryUrl = "https://github.com/Sadami3066/Sora/releases/download/v1.0.3/Sora-1.0.3.apk"
+        val releaseJson = """
+            {
+              "tag_name": "v1.0.3",
+              "body": "更新内容",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/Sadami3066/Sora/releases/tag/v1.0.3",
+              "assets": [
+                {
+                  "name": "Sora-1.0.3.apk",
+                  "browser_download_url": "$primaryUrl",
+                  "size": ${APK_BODY.length},
+                  "digest": "sha256:${sha256Hex(APK_BODY)}"
+                }
+              ]
+            }
+        """.trimIndent()
+        val selector = DownloadRouteSelector(
+            probe = { url ->
+                when {
+                    url.startsWith("https://gh-proxy.com/") -> 20L
+                    url.startsWith("https://ghfast.top/") -> 50L
+                    else -> null
+                }
+            },
+        )
+        val seenUrls = mutableListOf<String>()
+        val transport = FakeTransport { request ->
+            seenUrls += request.url
+            when {
+                request.url.endsWith("/releases/latest") -> respond(200, releaseJson)
+                request.url.startsWith("https://gh-proxy.com/") -> respond(200, "corrupt-html-body")
+                request.url.startsWith("https://ghfast.top/") -> respond(200, APK_BODY)
+                else -> throw ConnectException("direct blocked")
+            }
+        }
+        val manager = newManager(
+            transport = transport,
+            installer = FakeInstaller(),
+            routeSelector = selector,
+        )
+        advanceUntilIdle()
+        manager.checkManually()
+        advanceUntilIdle()
+        assertTrue(manager.ui.value.phase is UpdatePhase.Available)
+
+        manager.download()
+        advanceUntilIdle()
+
+        val phase = manager.ui.value.phase as UpdatePhase.ReadyToInstall
+        assertEquals("1.0.3", phase.release.versionName)
+        assertEquals(APK_BODY, File(updatesDir, "Sora-1.0.3.apk").readText())
+        assertTrue(seenUrls.any { it.startsWith("https://gh-proxy.com/") })
+        assertTrue(seenUrls.any { it.startsWith("https://ghfast.top/") })
+    }
+
     private fun TestScope.newManager(
         transport: HttpTransport,
         store: UpdateStore = FakeStore(),
         installer: UpdateInstaller = FakeInstaller(),
         currentVersionName: String = "1.0.2",
+        routeSelector: DownloadRouteSelector? = null,
     ): UpdateManager = UpdateManager(
         transport = transport,
         store = store,
@@ -291,6 +402,7 @@ class UpdateManagerTest {
         updatesDir = updatesDir,
         scope = this,
         currentVersionName = currentVersionName,
+        routeSelector = routeSelector,
     )
 
     private fun respond(status: Int, body: String): HttpResponse =

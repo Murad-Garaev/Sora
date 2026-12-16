@@ -16,6 +16,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okio.FileSystem
+import okio.Path.Companion.toPath
 
 private const val MAX_PRESENTED_ITEMS = 4
 
@@ -83,7 +85,7 @@ private fun buildPresentParameters(miniappsEnabled: Boolean): JsonObject = build
                         put("type", "string")
                         put(
                             "description",
-                            "For file, image, video and html: explicit absolute filesystem path",
+                            "For file, image, video and html: explicit absolute filesystem path or bot-artifact:// URI",
                         )
                     }
                     putJsonObject("id") {
@@ -117,6 +119,7 @@ fun presentTool(
     cardExists: ((String) -> Boolean)? = null,
     artifactResolver: (suspend (String) -> File?)? = null,
     miniappsEnabled: Boolean = true,
+    fs: FileSystem = FileSystem.SYSTEM,
     session: () -> BoundSession?,
 ): CodingTool = CodingTool(
     name = "present",
@@ -140,7 +143,7 @@ fun presentTool(
         } else {
             try {
                 val effectiveMiniappLookup = if (miniappsEnabled) miniappLookup else null
-                val items = parsePresentedItems(args, File(bound.cwd), effectiveMiniappLookup, cardExists, artifactResolver, miniappsEnabled)
+                val items = parsePresentedItems(args, File(bound.cwd), effectiveMiniappLookup, cardExists, artifactResolver, miniappsEnabled, fs)
                 textResult(presentedItemsJson(items).toString())
             } catch (error: RequestAbortedException) {
                 throw error
@@ -160,6 +163,7 @@ private suspend fun parsePresentedItems(
     cardExists: ((String) -> Boolean)?,
     artifactResolver: (suspend (String) -> File?)?,
     miniappsEnabled: Boolean = true,
+    fs: FileSystem = FileSystem.SYSTEM,
 ): List<JsonObject> {
     val items = args["items"] as? JsonArray
         ?: throw IllegalArgumentException("items must be an array")
@@ -167,7 +171,7 @@ private suspend fun parsePresentedItems(
         throw IllegalArgumentException("items needs 1..$MAX_PRESENTED_ITEMS entries")
     }
     return items.mapIndexed { index, element ->
-        normalizeItem(index, element, cwd, miniappLookup, cardExists, artifactResolver, miniappsEnabled)
+        normalizeItem(index, element, cwd, miniappLookup, cardExists, artifactResolver, miniappsEnabled, fs)
     }
 }
 
@@ -179,6 +183,7 @@ private suspend fun normalizeItem(
     cardExists: ((String) -> Boolean)?,
     artifactResolver: (suspend (String) -> File?)?,
     miniappsEnabled: Boolean = true,
+    fs: FileSystem = FileSystem.SYSTEM,
 ): JsonObject {
     val item = element as? JsonObject
         ?: throw IllegalArgumentException("items[$index] must be an object")
@@ -186,10 +191,10 @@ private suspend fun normalizeItem(
         ?: throw IllegalArgumentException("items[$index].type is required")
     val title = item.argumentString("title")
     return when (type) {
-        "file" -> fileItem(index, item, cwd, title, PresentKind.FILE, artifactResolver)
-        "image" -> fileItem(index, item, cwd, title, PresentKind.IMAGE, artifactResolver)
-        "video" -> fileItem(index, item, cwd, title, PresentKind.VIDEO, artifactResolver)
-        "html" -> fileItem(index, item, cwd, title, PresentKind.HTML, artifactResolver)
+        "file" -> fileItem(index, item, cwd, title, PresentKind.FILE, artifactResolver, fs)
+        "image" -> fileItem(index, item, cwd, title, PresentKind.IMAGE, artifactResolver, fs)
+        "video" -> fileItem(index, item, cwd, title, PresentKind.VIDEO, artifactResolver, fs)
+        "html" -> fileItem(index, item, cwd, title, PresentKind.HTML, artifactResolver, fs)
         "miniapp" -> if (miniappsEnabled) {
             miniappItem(index, item, title, miniappLookup)
         } else {
@@ -235,6 +240,7 @@ private suspend fun fileItem(
     title: String?,
     kind: PresentKind,
     artifactResolver: (suspend (String) -> File?)?,
+    fs: FileSystem = FileSystem.SYSTEM,
 ): JsonObject {
     val rawPath = item.argumentString("path")
         ?: throw IllegalArgumentException("items[$index].path is required")
@@ -244,6 +250,8 @@ private suspend fun fileItem(
     } else {
         artifactResolver?.invoke(rawPath) ?: resolvePresentedFile(rawPath, cwd)
     }
+    val okioPath = file.absolutePath.toPath()
+    val meta = runCatching { fs.metadataOrNull(okioPath) }.getOrNull()
     if (kind != PresentKind.FILE) {
         val extension = file.extension.lowercase(Locale.US)
         if (kind == PresentKind.IMAGE && extension !in IMAGE_EXTENSIONS) {
@@ -255,14 +263,19 @@ private suspend fun fileItem(
         if (kind == PresentKind.HTML && extension !in HTML_EXTENSIONS) {
             throw IllegalArgumentException("items[$index].path is not an html page: $rawPath")
         }
-        if (!file.exists()) {
+        if (meta == null) {
             throw IllegalArgumentException("items[$index].path does not exist: $rawPath")
         }
     }
-    if (!file.exists()) throw IllegalArgumentException("path does not exist: $rawPath")
-    if (!file.canRead()) throw IllegalArgumentException("path is not readable: $rawPath")
-    if (!file.isFile) {
+    if (meta == null) throw IllegalArgumentException("path does not exist: $rawPath")
+    if (meta.isDirectory) {
         throw IllegalArgumentException("items[$index].path is a directory: $rawPath")
+    }
+    if (!meta.isRegularFile) {
+        throw IllegalArgumentException("items[$index].path is not a regular file: $rawPath")
+    }
+    if (fs === FileSystem.SYSTEM && !file.canRead()) {
+        throw IllegalArgumentException("path is not readable: $rawPath")
     }
     return buildJsonObject {
         put("type", kind.json)

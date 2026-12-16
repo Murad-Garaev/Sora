@@ -40,18 +40,6 @@ internal object MemoryContextRenderer {
         val visibleRelations = snapshot.relations.filter { scope.allows(it.domain, it.sensitivity) }
         val visibleEvents = snapshot.recentEvents.filter { scope.allows(it.domain, it.sensitivity) }
 
-        val hasColdDirectory = scope == MemoryAccessScope.PERSONAL && (
-            snapshot.unexpandedEntityNames.isNotEmpty() ||
-                snapshot.archivedTitlesAndSlugs.isNotEmpty() ||
-                snapshot.monthlyMilestones.isNotEmpty()
-            )
-
-        if (visibleBlocks.isEmpty() && visibleEntities.isEmpty() && visibleRelations.isEmpty() &&
-            visibleEvents.isEmpty() && !hasColdDirectory
-        ) {
-            return ""
-        }
-
         val totalUnlimited = budget.totalMaxChars <= 0
         val blocksBudget = resolveSectionBudget(
             override = budget.profileMaxChars,
@@ -90,12 +78,37 @@ internal object MemoryContextRenderer {
             minAutoChars = MemoryInjectionBudget.MIN_AUTO_DIRECTORY_CHARS,
         )
 
+        val relationsRendered = renderRelationsSection(visibleEntities, visibleRelations, relationsBudget)
+        val renderedEntityIds = relationsRendered?.second.orEmpty()
+        val omittedEntityNames = visibleEntities
+            .filterNot { it.id in renderedEntityIds }
+            .map { it.canonicalName }
+        val effectiveUnexpanded = (snapshot.unexpandedEntityNames + omittedEntityNames)
+            .distinct()
+            .take(40)
+        val effectiveSnapshot = if (effectiveUnexpanded == snapshot.unexpandedEntityNames) {
+            snapshot
+        } else {
+            snapshot.copy(unexpandedEntityNames = effectiveUnexpanded)
+        }
+        val hasColdDirectory = scope == MemoryAccessScope.PERSONAL && (
+            effectiveSnapshot.unexpandedEntityNames.isNotEmpty() ||
+                effectiveSnapshot.archivedTitlesAndSlugs.isNotEmpty() ||
+                effectiveSnapshot.monthlyMilestones.isNotEmpty()
+            )
+
+        if (visibleBlocks.isEmpty() && visibleEntities.isEmpty() && visibleRelations.isEmpty() &&
+            visibleEvents.isEmpty() && !hasColdDirectory
+        ) {
+            return ""
+        }
+
         val sections = ArrayList<String>()
         renderBlocksSection(visibleBlocks, blocksBudget)?.let { sections += it }
-        renderRelationsSection(visibleEntities, visibleRelations, relationsBudget)?.let { sections += it }
+        relationsRendered?.first?.let { sections += it }
         renderEventsSection(visibleEvents, eventsBudget)?.let { sections += it }
         if (hasColdDirectory && directoryBudget > 0) {
-            renderColdDirectory(snapshot, directoryBudget)?.let { sections += it }
+            renderColdDirectory(effectiveSnapshot, directoryBudget)?.let { sections += it }
         }
 
         val joined = sections.joinToString("\n\n").trim()
@@ -219,7 +232,7 @@ internal object MemoryContextRenderer {
         entities: List<MemoryEntity>,
         relations: List<MemoryEntityRelation>,
         budgetChars: Int,
-    ): String? {
+    ): Pair<String, Set<String>>? {
         if ((entities.isEmpty() && relations.isEmpty()) || budgetChars <= 0) return null
         val outgoing = relations.groupBy { it.fromEntityId }
         val entityLimit = if (budgetChars == Int.MAX_VALUE) {
@@ -230,7 +243,7 @@ internal object MemoryContextRenderer {
         }
         val topEntities = entities.take(entityLimit)
         val sb = StringBuilder("## Key People & Topics")
-        var hasLine = false
+        val renderedIds = HashSet<String>()
         for (entity in topEntities) {
             val parts = ArrayList<String>()
             if (entity.aliases.isNotEmpty()) parts += "aliases=${entity.aliases.take(4).joinToString("/")}"
@@ -249,14 +262,14 @@ internal object MemoryContextRenderer {
                 val remaining = budgetChars - sb.length
                 if (remaining > 80) {
                     sb.append('\n').append(MemoryLimits.clampText(line, remaining - 4)).append("...")
-                    hasLine = true
+                    renderedIds += entity.id
                 }
                 break
             }
             sb.append(line)
-            hasLine = true
+            renderedIds += entity.id
         }
-        return if (hasLine) sb.toString() else null
+        return if (renderedIds.isEmpty()) null else sb.toString() to renderedIds
     }
 
     private fun renderEventsSection(events: List<MemoryEvent>, budgetChars: Int): String? {

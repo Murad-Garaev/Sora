@@ -134,7 +134,7 @@ class MemoryStore(
                 MemoryBlockStorage.createBlock(conn, draft, actor, clock(), deviceId = deviceIdProvider())
             }
         }
-        notifyChanged()
+        notifyContentChanged()
         created
     }
 
@@ -174,7 +174,7 @@ class MemoryStore(
             }
         }
         if (guard == GuardDecision.Allowed && updated != null) {
-            notifyChanged()
+            notifyContentChanged()
         }
         updated
     }
@@ -188,7 +188,7 @@ class MemoryStore(
                 MemoryBlockStorage.deleteCustomBlock(conn, id, actor, clock(), deviceId = deviceIdProvider())
             }
         }
-        if (deleted) notifyChanged()
+        if (deleted) notifyContentChanged()
         deleted
     }
 
@@ -196,6 +196,13 @@ class MemoryStore(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 database.read { conn -> MemoryBlockStorage.listProposals(conn, status) }
+            }
+        }
+
+    internal suspend fun listDismissedProposalSlugs(sinceMs: Long): List<String> =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                database.read { conn -> MemoryBlockStorage.listDismissedProposalSlugs(conn, sinceMs) }
             }
         }
 
@@ -236,7 +243,7 @@ class MemoryStore(
                 MemoryBlockStorage.acceptProposal(conn, proposalId, clock(), deviceId = deviceIdProvider())
             }
         }
-        if (created != null) notifyChanged()
+        if (created != null) notifyContentChanged()
         created
     }
 
@@ -278,7 +285,7 @@ class MemoryStore(
                 MemoryGraphStorage.upsertEntity(conn, ref, actor, clock(), deviceId = deviceIdProvider()).first
             }
         }
-        notifyChanged()
+        notifyContentChanged()
         entity
     }
 
@@ -313,7 +320,7 @@ class MemoryStore(
                 )
             }
         }
-        if (updated != null) notifyChanged()
+        if (updated != null) notifyContentChanged()
         updated
     }
 
@@ -329,7 +336,7 @@ class MemoryStore(
                         relationId = relationId,
                         actingTier = MemoryEpistemicTier.USER_EXPLICIT,
                         reason = null,
-                        userSummary = "移除了这条关系连线",
+                        userSummary = "Removed relation",
                     ),
                     actor = actor,
                     nowMs = clock(),
@@ -338,7 +345,7 @@ class MemoryStore(
             }
         }
         val ok = guard == GuardDecision.Allowed
-        if (ok) notifyChanged()
+        if (ok) notifyContentChanged()
         ok
     }
 
@@ -365,7 +372,7 @@ class MemoryStore(
                         epistemicTier = epistemicTier,
                         domain = domain,
                         sensitivity = sensitivity,
-                        userSummary = "更新了「$fromEntityName」与「$toEntityName」的关系",
+                        userSummary = "Updated relation '$fromEntityName' -> '$toEntityName'",
                     ),
                     actor = MemoryMutationActor.USER,
                     nowMs = clock(),
@@ -373,7 +380,7 @@ class MemoryStore(
                 ).first
             }
         }
-        if (rel != null) notifyChanged()
+        if (rel != null) notifyContentChanged()
         rel
     }
 
@@ -398,7 +405,7 @@ class MemoryStore(
                 )
             }
         }
-        if (merged > 0) notifyChanged()
+        if (merged > 0) notifyContentChanged()
         merged
     }
 
@@ -436,14 +443,14 @@ class MemoryStore(
     suspend fun saveEvent(
         draft: MemoryEventDraft,
         actor: MemoryMutationActor = MemoryMutationActor.USER,
-        userSummary: String? = "新增了一条记忆",
+        userSummary: String? = "Added memory event",
     ): MemoryEvent = withContext(Dispatchers.IO) {
         val saved = mutex.withLock {
             database.writeTransaction { conn ->
                 MemoryStorage.insertEvent(conn, draft, clock(), actor, null, userSummary, deviceId = deviceIdProvider())
             }
         }
-        notifyChanged()
+        notifyContentChanged()
         saved
     }
 
@@ -484,7 +491,7 @@ class MemoryStore(
                 )
             }
         }
-        if (updated != null) notifyChanged()
+        if (updated != null) notifyContentChanged()
         updated
     }
 
@@ -494,7 +501,7 @@ class MemoryStore(
                 MemoryStorage.softDeleteEvent(conn, id, MemoryMutationActor.USER, null, clock(), deviceId = deviceIdProvider())
             }
         }
-        if (deleted) notifyChanged()
+        if (deleted) notifyContentChanged()
         deleted
     }
 
@@ -510,7 +517,7 @@ class MemoryStore(
                 MemoryStorage.restoreEvent(conn, id, clock(), deviceId = deviceIdProvider())
             }
         }
-        if (restored) notifyChanged()
+        if (restored) notifyContentChanged()
         restored
     }
 
@@ -520,7 +527,7 @@ class MemoryStore(
                 MemoryStorage.deleteEventsBySession(conn, sessionId, clock(), deviceId = deviceIdProvider())
             }
         }
-        if (count > 0) notifyChanged()
+        if (count > 0) notifyContentChanged()
         count
     }
 
@@ -553,6 +560,20 @@ class MemoryStore(
                 recordAccess = recordAccess,
                 vectorChannel = vectorChannel,
             )
+        }
+    }
+
+    suspend fun searchBlocks(
+        query: String,
+        scope: MemoryAccessScope = MemoryAccessScope.PERSONAL,
+        includeArchived: Boolean = false,
+        limit: Int = 8,
+    ): List<MemoryBlock> = withContext(Dispatchers.IO) {
+        if (scope == MemoryAccessScope.OFF) return@withContext emptyList()
+        mutex.withLock {
+            database.read { conn ->
+                MemoryBlockStorage.searchBlocks(conn, query, scope, includeArchived, limit)
+            }
         }
     }
 
@@ -631,7 +652,7 @@ class MemoryStore(
                 MemoryAuditSupport.revertEntry(conn, auditId, clock(), deviceId = deviceIdProvider())
             }
         }
-        if (reverted) notifyChanged()
+        if (reverted) notifyContentChanged()
         reverted
     }
 
@@ -645,7 +666,7 @@ class MemoryStore(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val nowMs = clock()
-                val snapshot = database.read { conn -> MemoryStorage.loadSnapshotData(conn, nowMs) }
+                val snapshot = database.read { conn -> MemoryStorage.loadFullExportSnapshotData(conn) }
                 MemoryContextRenderer.exportMarkdown(snapshot, labels, nowMs)
             }
         }
@@ -665,7 +686,7 @@ class MemoryStore(
             receipt.entitiesUpserted > 0 || receipt.relationsUpserted > 0 ||
             receipt.relationsInvalidated > 0
         ) {
-            notifyChanged()
+            notifyContentChanged()
         }
         receipt
     }
@@ -677,7 +698,7 @@ class MemoryStore(
                     MemoryStorage.runDeterministicCleanup(conn, clock(), staleInferredDays, deviceId = deviceIdProvider())
                 }
             }
-            if (result.first > 0 || result.second > 0) notifyChanged()
+            if (result.first > 0 || result.second > 0) notifyContentChanged()
             result
         }
 
@@ -889,7 +910,7 @@ class MemoryStore(
                 }
             }
         }
-        notifyChanged()
+        notifyContentChanged()
     }
 
     suspend fun collectPendingPushBatch(
@@ -941,7 +962,7 @@ class MemoryStore(
             }
         }
         if (result.appliedCount > 0) {
-            notifyChanged()
+            notifyContentChanged()
         }
         return result
     }
@@ -961,6 +982,11 @@ class MemoryStore(
                 )
             }
         }
+    }
+
+    private fun notifyContentChanged() {
+        _contextInvalidations.value += 1L
+        _changes.value += 1L
     }
 
     private fun notifyChanged() {

@@ -44,6 +44,7 @@ internal object OnboardingEnvironmentInstaller {
                 .joinToString("\n")
                 .ifBlank { null },
             downloads = bundles.flatMap { it.downloads }.distinctBy { it.id },
+            autoSelectMirror = true,
         )
     }
 

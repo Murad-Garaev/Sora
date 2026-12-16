@@ -170,6 +170,14 @@ class PromptBudgetTest {
             assertTrue((endIdx - startIdx + "</plugin_context>".length) <= 8_050)
             assertTrue(turn1Prompt.contains("Initial coffee preference"))
 
+            // Consecutive turn without memory mutations keeps the <memory> prefix immutable for KV cache reuse.
+            nowMs += 5 * 60_000L
+            session.prompt("turn 2 " + "B".repeat(90_000))
+            val turn2Prompt = recordedSystemPrompts[1]
+            assertTrue(turn2Prompt.contains("Initial coffee preference"))
+            assertEquals(turn1Prompt, turn2Prompt)
+
+            // Mutating memory invalidates active-session context so the next turn picks it up immediately.
             memoryStore.saveEvent(
                 MemoryEventDraft(
                     eventKind = MemoryEventKind.PREFERENCE,
@@ -178,16 +186,15 @@ class PromptBudgetTest {
                 ),
             )
             nowMs += 5 * 60_000L
-            session.prompt("turn 2 " + "B".repeat(90_000))
-            val turn2Prompt = recordedSystemPrompts[1]
-            assertTrue(turn2Prompt.contains("Initial coffee preference"))
-            assertFalse(turn2Prompt.contains("Mid-session updated tea preference"))
+            session.prompt("turn 3")
+            val turn3Prompt = recordedSystemPrompts[2]
+            assertTrue(turn3Prompt.contains("Mid-session updated tea preference"))
 
             assertTrue(session.compact() != null)
-            val promptsBeforeTurn3 = recordedSystemPrompts.size
-            session.prompt("turn 3")
-            val turn3Prompt = recordedSystemPrompts[promptsBeforeTurn3]
-            assertTrue(turn3Prompt.contains("Mid-session updated tea preference"))
+            val promptsBeforeTurn4 = recordedSystemPrompts.size
+            session.prompt("turn 4")
+            val turn4Prompt = recordedSystemPrompts[promptsBeforeTurn4]
+            assertTrue(turn4Prompt.contains("Mid-session updated tea preference"))
 
             memoryStore.saveEvent(
                 MemoryEventDraft(
@@ -196,10 +203,6 @@ class PromptBudgetTest {
                     epistemicTier = MemoryEpistemicTier.USER_EXPLICIT,
                 ),
             )
-            nowMs += 5 * 60_000L
-            session.prompt("turn 4")
-            assertFalse(recordedSystemPrompts.last().contains("Post-idle espresso preference"))
-
             nowMs += 46 * 60_000L
             session.prompt("turn 5")
             assertTrue(recordedSystemPrompts.last().contains("Post-idle espresso preference"))

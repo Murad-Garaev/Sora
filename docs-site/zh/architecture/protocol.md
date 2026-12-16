@@ -6,7 +6,7 @@ outline: deep
 
 # 线协议
 
-`@sora/protocol`（`packages/protocol`，版本 `0.1.3`）是 Sora 设备、桌面端与自部署中继之间通信的唯一规范。包内包含帧类型、运行时校验器、路由方法校验、Memory v3 同步 Schema、HTTP DTO 以及共享 JSON 向量。Kotlin 客户端在 `core/relay/src/jvmCommonMain/.../RelayFrames.kt` 中镜像同一套结构。
+`@sora/protocol`（`packages/protocol`，版本 `0.1.4`）是 Sora 设备、桌面端与自部署中继之间通信的唯一规范。包内包含帧类型、运行时校验器、路由方法校验、Memory v3 同步 Schema、HTTP DTO 以及共享 JSON 向量。Kotlin 客户端在 `core/relay/src/jvmCommonMain/.../RelayFrames.kt` 中镜像同一套结构。
 
 ## 传输与握手
 

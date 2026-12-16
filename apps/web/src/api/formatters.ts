@@ -39,17 +39,25 @@ const JOB_STATUS_MAP: Record<string, I18nKey> = {
 const MEMORY_SCOPE_MAP: Record<string, I18nKey> = {
   CUSTOM: "enum.memoryScope.custom",
   PERSONAL: "enum.memoryScope.personal",
+  RELATIONSHIPS: "enum.memoryScope.relationships",
+  LIFE: "enum.memoryScope.life",
+  HEALTH: "enum.memoryScope.health",
   WORK: "enum.memoryScope.work",
+  STUDY: "enum.memoryScope.study",
   OFF: "enum.memoryScope.off",
 };
 
 const MEMORY_ENTITY_KIND_MAP: Record<string, I18nKey> = {
   TOPIC: "enum.entityKind.topic",
   PERSON: "enum.entityKind.person",
+  FAMILY: "enum.entityKind.family",
+  FRIEND: "enum.entityKind.friend",
+  COLLEAGUE: "enum.entityKind.colleague",
   PROJECT: "enum.entityKind.project",
   ORGANIZATION: "enum.entityKind.organization",
   TOOL: "enum.entityKind.tool",
   PLACE: "enum.entityKind.place",
+  PET: "enum.entityKind.pet",
   OTHER: "enum.entityKind.other",
 };
 
@@ -75,6 +83,9 @@ const MEMORY_STATUS_MAP: Record<string, I18nKey> = {
 
 const MEMORY_ACTOR_MAP: Record<string, I18nKey> = {
   AUTO: "enum.actor.auto",
+  MEMORY_AGENT_HOT: "enum.actor.auto",
+  MEMORY_AGENT_COLD: "enum.actor.auto",
+  MEMORY_AGENT_MIGRATION: "enum.actor.auto",
   USER: "enum.actor.user",
   SYSTEM: "enum.actor.system",
   BOT: "enum.actor.auto",

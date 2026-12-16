@@ -1,10 +1,12 @@
 package io.github.sadami3066.sora.runtime.memory
 
 import io.github.sadami3066.sora.runtime.MemoryAccessScope
+import io.github.sadami3066.sora.runtime.MemoryBlock
 import io.github.sadami3066.sora.runtime.MemoryDispatchIntent
 import io.github.sadami3066.sora.runtime.MemoryDomains
 import io.github.sadami3066.sora.runtime.MemoryEventFilter
 import io.github.sadami3066.sora.runtime.MemorySearchHit
+import io.github.sadami3066.sora.sdk.agent.ToolExecutionMode
 import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
 import io.github.sadami3066.sora.sdk.coding.tools.textResult
@@ -74,7 +76,7 @@ private val searchParameters: JsonObject = buildJsonObject {
         )
         put("limit", intProp("Maximum results to return (1-25, default 8)."))
     })
-    put("required", buildJsonArray { add(JsonPrimitive("queries")); add(JsonPrimitive("description")) })
+    put("required", buildJsonArray { add(JsonPrimitive("queries")) })
 }
 
 private val inspectEntityParameters: JsonObject = buildJsonObject {
@@ -84,18 +86,17 @@ private val inspectEntityParameters: JsonObject = buildJsonObject {
         put("includeHistory", boolProp("Set true to also include historical invalidated relations and non-active events."))
         put("description", strProp("Short plain-language description for UI display."))
     })
-    put("required", buildJsonArray { add(JsonPrimitive("name")); add(JsonPrimitive("description")) })
+    put("required", buildJsonArray { add(JsonPrimitive("name")) })
 }
 
 private val readArchiveParameters: JsonObject = buildJsonObject {
     put("type", "object")
     put("properties", buildJsonObject {
-        put("slug", strProp("Optional archived profile slug from the Deep Memory Index."))
+        put("slug", strProp("Optional profile block slug (active or archived)."))
         put("month", strProp("Optional month in yyyy-MM format to browse past events."))
         put("limit", intProp("Maximum events to list when reading by month (default 20)."))
         put("description", strProp("Short plain-language description for UI display."))
     })
-    put("required", buildJsonArray { add(JsonPrimitive("description")) })
 }
 
 private val dispatchParameters: JsonObject = buildJsonObject {
@@ -119,7 +120,6 @@ private val dispatchParameters: JsonObject = buildJsonObject {
         buildJsonArray {
             add(JsonPrimitive("intent"))
             add(JsonPrimitive("detail"))
-            add(JsonPrimitive("description"))
         },
     )
 }
@@ -148,6 +148,7 @@ fun memoryTools(
                 "Set includeHistory=true when asking about past residences, former plans, or changed preferences.",
                 "If memory_search returns nothing relevant, say so honestly instead of guessing.",
             ),
+            executionMode = ToolExecutionMode.Parallel,
         ) { _, args, signal, _ ->
             signal?.throwIfAborted()
             withContext(Dispatchers.IO) {
@@ -171,12 +172,29 @@ fun memoryTools(
                         scope = activeScope,
                         limit = args.intArg("limit")?.coerceIn(1, MAX_SEARCH_LIMIT) ?: DEFAULT_SEARCH_LIMIT,
                     )
+                    val blockHits = if (
+                        queries.isEmpty() ||
+                        filter.entityName != null ||
+                        filter.sinceEventTimeMs != null ||
+                        filter.untilEventTimeMs != null
+                    ) {
+                        emptyList()
+                    } else {
+                        store.searchBlocks(
+                            query = queries.joinToString(" "),
+                            scope = activeScope,
+                            includeArchived = filter.includeHistory,
+                            limit = 4,
+                        ).let { candidates ->
+                            if (domainSet.isEmpty()) candidates else candidates.filter { it.domain in domainSet }
+                        }
+                    }
                     val hits = if (queries.isEmpty()) {
                         store.listEvents(filter).map { MemorySearchHit(event = it, score = 1.0) }
                     } else {
                         store.search(queries, filter, recordAccess = true)
                     }
-                    textResult(formatSearchHits(hits))
+                    textResult(formatSearchHits(hits, blockHits))
                 } catch (aborted: RequestAbortedException) {
                     throw aborted
                 } catch (cancelled: CancellationException) {
@@ -198,6 +216,7 @@ fun memoryTools(
             promptGuidelines = listOf(
                 "Use memory_inspect_entity when answering questions involving family members, friends, colleagues, or places.",
             ),
+            executionMode = ToolExecutionMode.Parallel,
         ) { _, args, signal, _ ->
             signal?.throwIfAborted()
             withContext(Dispatchers.IO) {
@@ -229,12 +248,13 @@ fun memoryTools(
         CodingTool(
             name = "memory_read_archive",
             label = "Read archived memory",
-            description = "Read an archived living profile block or historical monthly events listed in the Deep Memory Index.",
+            description = "Read a visible profile block (active or archived) by slug, or retrieve historical monthly timeline events (yyyy-MM).",
             parameters = readArchiveParameters,
-            promptSnippet = "Read archived profiles or past monthly timelines from memory",
+            promptSnippet = "Read profile cards by slug or browse past monthly timeline events",
             promptGuidelines = listOf(
-                "Use slug or month pointers listed under Deep Memory Index to retrieve older context.",
+                "Use slug or yyyy-MM month pointers to inspect full profile cards or older timeline events.",
             ),
+            executionMode = ToolExecutionMode.Parallel,
         ) { _, args, signal, _ ->
             signal?.throwIfAborted()
             withContext(Dispatchers.IO) {
@@ -311,10 +331,22 @@ fun memoryTools(
     }
 }
 
-private fun formatSearchHits(hits: List<MemorySearchHit>): String {
-    if (hits.isEmpty()) return "No matching memories found."
+private fun formatSearchHits(
+    hits: List<MemorySearchHit>,
+    blockHits: List<MemoryBlock> = emptyList(),
+): String {
+    if (hits.isEmpty() && blockHits.isEmpty()) return "No matching memories found."
     val sb = StringBuilder()
-    hits.forEachIndexed { index, hit ->
+    if (blockHits.isNotEmpty()) {
+        sb.appendLine("Living Profile Matches:")
+        blockHits.forEach { block ->
+            val excerpt = MemoryLimits.clampText(block.content, 600)
+            sb.appendLine("- [${block.slug}] ${block.title} (${block.domain}): $excerpt")
+        }
+        if (hits.isNotEmpty()) sb.appendLine()
+    }
+    var shown = 0
+    for ((index, hit) in hits.withIndex()) {
         val ev = hit.event
         val dateStr = formatDate(ev.eventTime)
         val entities = if (ev.entityNames.isEmpty()) "" else " entities=[${ev.entityNames.joinToString(", ")}]"
@@ -327,9 +359,14 @@ private fun formatSearchHits(hits: List<MemorySearchHit>): String {
             if (ev.tags.isNotEmpty()) append(" tags=[${ev.tags.joinToString(", ")}]")
             append(entities)
         }
-        if (sb.length + line.length + 2 > MAX_SEARCH_OUTPUT_CHARS) return@forEachIndexed
+        if (sb.length + line.length + 2 > MAX_SEARCH_OUTPUT_CHARS) break
         if (sb.isNotEmpty()) sb.append("\n")
         sb.append(line)
+        shown++
+    }
+    if (shown < hits.size) {
+        if (sb.isNotEmpty()) sb.append("\n\n")
+        sb.append("[Showing first $shown of ${hits.size} results (${MAX_SEARCH_OUTPUT_CHARS / 1024}KB limit)]")
     }
     return sb.toString()
 }

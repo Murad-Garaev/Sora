@@ -254,13 +254,15 @@
     <string name="dev_remove">Remove</string>
     <string name="dev_done">Done</string>
     <string name="dev_mirror_sheet_title">Package sources</string>
-    <string name="dev_mirror_sheet_subtitle">Pick one or more mirrors for Linux packages.</string>
     <string name="dev_mirror_apply">Apply package source</string>
-    <string name="dev_mirror_required">Pick at least one mirror</string>
+    <string name="dev_mirror_auto_name">Automatic (fastest)</string>
     <string name="dev_mirror_official_name">Official</string>
     <string name="dev_mirror_aliyun_name">Aliyun</string>
     <string name="dev_mirror_tuna_name">Tsinghua mirror</string>
     <string name="dev_mirror_tencent_name">Tencent Cloud</string>
+    <string name="dev_mirror_ustc_name">USTC mirror</string>
+    <string name="dev_mirror_huawei_name">Huawei Cloud</string>
+    <string name="dev_mirror_nju_name">NJU mirror</string>
     <string name="dev_mirror_apply_label">Update package source</string>
     <string name="dev_stage_mirror">Switching package source…</string>
     <string name="dev_stage_download">Downloading %1$s…</string>

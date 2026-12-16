@@ -1,5 +1,7 @@
 package io.github.sadami3066.sora.runtime
 
+import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
+import io.github.sadami3066.sora.sdk.ai.RunSignal
 import java.io.BufferedWriter
 import java.io.File
 import java.util.UUID
@@ -8,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +28,17 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+
+data class ForegroundOrPromotedResult(
+    val promoted: Boolean,
+    val jobId: String? = null,
+    val output: String = "",
+    val exitCode: Int? = null,
+    val timedOut: Boolean = false,
+    val truncated: Boolean = false,
+    val logPath: String? = null,
+    val startError: String? = null,
+)
 
 class JobRegistry(
     private val scope: CoroutineScope,
@@ -53,22 +67,34 @@ class JobRegistry(
         loadAndReconcileOnStartup()
     }
 
+    fun hasRunner(): Boolean = runnerFactory != null || runner != null
+
     override fun start(sessionId: String, command: String, label: String): JobStart =
         start(sessionId, command, label, null)
 
-    fun start(sessionId: String, command: String, label: String, cwd: String?): JobStart {
+    fun start(sessionId: String, command: String, label: String, cwd: String?): JobStart =
+        startInternal(sessionId, command, label, cwd, ephemeralForeground = false).first
+
+    private fun startInternal(
+        sessionId: String,
+        command: String,
+        label: String,
+        cwd: String?,
+        ephemeralForeground: Boolean,
+    ): Pair<JobStart, Record?> {
         val trimmedCommand = command.trim()
-        if (trimmedCommand.isEmpty()) return JobStart(null, "command is required")
-        if (sessionId.isBlank()) return JobStart(null, "session is required")
+        if (trimmedCommand.isEmpty()) return JobStart(null, "command is required") to null
+        if (sessionId.isBlank()) return JobStart(null, "session is required") to null
+        if (!hasRunner()) return JobStart(null, "no background command runner configured") to null
         val activeRunner = runnerFor(cwd)
         val record = synchronized(lock) {
-            val running = records.values.count { it.sessionId == sessionId && it.isRunning() }
+            val running = records.values.count { it.sessionId == sessionId && it.isRunning() && !it.hidden }
             val limit = maxRunningPerSession()
             if (running >= limit) {
-                return JobStart(null, "too many running jobs for this session (max $limit)")
+                return JobStart(null, "too many running jobs for this session (max $limit)") to null
             }
             val id = newIdLocked()
-            val logFile = createLogFile(id)
+            val logFile = if (ephemeralForeground) null else createLogFile(id)
             val created = Record(
                 id = id,
                 sequence = ++sequence,
@@ -78,7 +104,13 @@ class JobRegistry(
                 startedAt = now(),
                 runner = activeRunner,
                 logFile = logFile,
-            )
+            ).apply {
+                hidden = ephemeralForeground
+                if (ephemeralForeground) {
+                    // Reserve wait before starting coroutine so fast commands cannot trigger notifier.
+                    awaiters = 1
+                }
+            }
             // Attach coroutine BEFORE exposing record to prevent publish-before-attach kill race.
             val coroutine = scope.launch(start = CoroutineStart.LAZY) { execute(created) }
             created.coroutine = coroutine
@@ -86,21 +118,23 @@ class JobRegistry(
             pruneSettledLocked()
             created
         }
-        publish(persist = true)
+        if (!ephemeralForeground) {
+            publish(persist = true)
+        }
         record.coroutine?.start()
-        return JobStart(id = record.id, logPath = record.logFile?.absolutePath)
+        return JobStart(id = record.id, logPath = record.logFile?.absolutePath) to record
     }
 
     fun hasRunningWakeableJobs(sessionId: String): Boolean {
         if (!wakeEnabled()) return false
         return synchronized(lock) {
-            records.values.any { it.sessionId == sessionId && it.isRunning() && !it.killRequested }
+            records.values.any { it.sessionId == sessionId && it.isRunning() && !it.hidden && !it.killRequested }
         }
     }
 
     fun runningSnapshots(sessionId: String): List<JobSnapshot> = synchronized(lock) {
         records.values
-            .filter { it.sessionId == sessionId && it.isRunning() }
+            .filter { it.sessionId == sessionId && it.isRunning() && !it.hidden }
             .sortedWith(compareBy({ it.startedAt }, { it.sequence }))
             .map { it.snapshot() }
     }
@@ -134,12 +168,161 @@ class JobRegistry(
         publish(persist = true)
     }
 
+    suspend fun runForegroundOrPromote(
+        sessionId: String,
+        command: String,
+        label: String,
+        workdir: String?,
+        timeoutMs: Long,
+        signal: RunSignal? = null,
+    ): ForegroundOrPromotedResult {
+        signal?.throwIfAborted()
+        val (started, record) = startInternal(sessionId, command, label, workdir, ephemeralForeground = true)
+        val jobId = started.id
+        if (jobId == null || record == null) {
+            return ForegroundOrPromotedResult(
+                promoted = false,
+                startError = started.error ?: "Failed to start command",
+            )
+        }
+        val limit = timeoutMs.coerceAtLeast(1L)
+        var waitReleased = false
+        try {
+            val finishedRead = try {
+                coroutineScope {
+                    val waiterJob = coroutineContext[Job]
+                    val unsubscribe = signal?.onAbort {
+                        record.change.trySend(Unit)
+                        waiterJob?.cancel()
+                    }
+                    try {
+                        withTimeoutOrNull(limit) {
+                            while (record.isRunning()) {
+                                signal?.throwIfAborted()
+                                record.change.receive()
+                            }
+                            signal?.throwIfAborted()
+                            record.readIncremental()
+                        }
+                    } finally {
+                        unsubscribe?.invoke()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (signal?.isAborted == true) {
+                    abortEphemeralForeground(jobId, record)
+                    waitReleased = true
+                    throw RequestAbortedException("Operation aborted")
+                }
+                throw cancelled
+            }
+            if (signal?.isAborted == true) {
+                abortEphemeralForeground(jobId, record)
+                waitReleased = true
+                throw RequestAbortedException("Operation aborted")
+            }
+            if (finishedRead != null) {
+                record.endWait()
+                waitReleased = true
+                removeEphemeralSettled(jobId, record)
+                return ForegroundOrPromotedResult(
+                    promoted = false,
+                    output = finishedRead.output,
+                    exitCode = finishedRead.exitCode,
+                    timedOut = false,
+                    truncated = finishedRead.dropped,
+                    logPath = finishedRead.logPath,
+                )
+            }
+            // Allocate durable log outside record.lock to preserve lock order (Registry.lock -> Record.lock).
+            val allocatedLog = createLogFile(jobId)
+            var unusedAllocatedLog = false
+            val (stillRunning, currentRead) = synchronized(record.lock) {
+                if (record.status != JobStatus.RUNNING) {
+                    record.awaited = true
+                    if (record.awaiters > 0) record.awaiters -= 1
+                    unusedAllocatedLog = true
+                    false to record.readIncrementalLockedForPromotion()
+                } else {
+                    if (allocatedLog != null) record.flushRingToLogLocked(allocatedLog)
+                    record.hidden = false
+                    if (record.awaiters > 0) record.awaiters -= 1
+                    true to record.readIncrementalLockedForPromotion()
+                }
+            }
+            waitReleased = true
+            if (unusedAllocatedLog) {
+                runCatching { allocatedLog?.delete() }
+            }
+            if (!stillRunning || currentRead.status != JobStatus.RUNNING) {
+                removeEphemeralSettled(jobId, record)
+                return ForegroundOrPromotedResult(
+                    promoted = false,
+                    output = currentRead.output,
+                    exitCode = currentRead.exitCode,
+                    timedOut = false,
+                    truncated = currentRead.dropped,
+                    logPath = currentRead.logPath,
+                )
+            }
+            publish(persist = true)
+            return ForegroundOrPromotedResult(
+                promoted = true,
+                jobId = jobId,
+                output = currentRead.output,
+                exitCode = null,
+                timedOut = true,
+                truncated = currentRead.dropped,
+                logPath = currentRead.logPath,
+            )
+        } finally {
+            if (!waitReleased) {
+                record.endWait()
+            }
+        }
+    }
+
+    private suspend fun abortEphemeralForeground(jobId: String, record: Record) {
+        synchronized(record.lock) {
+            record.awaited = true
+            if (record.awaiters > 0) record.awaiters -= 1
+        }
+        kill(jobId, "Aborted by user")
+        val removed = synchronized(lock) {
+            val current = records[jobId]
+            if (current === record && current.hidden) {
+                records.remove(jobId)
+            } else {
+                null
+            }
+        }
+        removed?.closeLog()
+    }
+
+    private fun removeEphemeralSettled(jobId: String, record: Record) {
+        val (removed, wasHidden) = synchronized(lock) {
+            val current = records[jobId]
+            if (current === record && !current.isRunning()) {
+                val hiddenNow = current.hidden
+                records.remove(jobId) to hiddenNow
+            } else {
+                null to true
+            }
+        }
+        if (removed != null) {
+            removed.closeLog()
+            if (!wasHidden) publish(persist = true)
+        }
+    }
+
     suspend fun awaitRead(
         jobId: String,
         wait: Boolean,
         timeoutMs: Long = DEFAULT_WAIT_MS,
         waitForExit: Boolean = false,
+        signal: RunSignal? = null,
     ): JobRead {
+        signal?.throwIfAborted()
         val record = find(jobId)
         if (!wait) return record.readIncremental()
         val limit = timeoutMs.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
@@ -147,51 +330,69 @@ class JobRegistry(
         if (immediate != null) return immediate
         val deadline = now() + limit
         try {
-            val read = withTimeoutOrNull(limit) {
-                if (waitForExit) {
-                    while (record.isRunning()) {
-                        record.change.receive()
-                    }
-                    record.readIncremental()
-                } else {
-                    var current = record.readIncremental()
-                    while (current.output.isEmpty() && current.status == JobStatus.RUNNING) {
-                        record.change.receive()
-                        current = record.readIncremental()
-                    }
-                    if (current.status == JobStatus.RUNNING && current.output.isNotEmpty()) {
-                        val remaining = (deadline - now()).coerceAtLeast(0L)
-                        val debounce = minOf(OUTPUT_COALESCE_MS, remaining)
-                        if (debounce > 0L) {
-                            val extra = StringBuilder(current.output)
-                            var dropped = current.dropped
-                            var latestStatus = current.status
-                            var latestExit = current.exitCode
-                            withTimeoutOrNull(debounce) {
-                                while (latestStatus == JobStatus.RUNNING) {
-                                    record.change.receive()
-                                    val more = record.readIncremental()
-                                    if (more.output.isNotEmpty()) extra.append(more.output)
-                                    dropped = dropped || more.dropped
-                                    latestStatus = more.status
-                                    latestExit = more.exitCode
+            val read = coroutineScope {
+                val waiterJob = coroutineContext[Job]
+                val unsubscribe = signal?.onAbort {
+                    record.change.trySend(Unit)
+                    waiterJob?.cancel()
+                }
+                try {
+                    withTimeoutOrNull(limit) {
+                        if (waitForExit) {
+                            while (record.isRunning()) {
+                                signal?.throwIfAborted()
+                                record.change.receive()
+                            }
+                            signal?.throwIfAborted()
+                            record.readIncremental()
+                        } else {
+                            var current = record.readIncremental()
+                            while (current.output.isEmpty() && current.status == JobStatus.RUNNING) {
+                                signal?.throwIfAborted()
+                                record.change.receive()
+                                signal?.throwIfAborted()
+                                current = record.readIncremental()
+                            }
+                            if (current.status == JobStatus.RUNNING && current.output.isNotEmpty()) {
+                                val remaining = (deadline - now()).coerceAtLeast(0L)
+                                val debounce = minOf(OUTPUT_COALESCE_MS, remaining)
+                                if (debounce > 0L) {
+                                    val extra = StringBuilder(current.output)
+                                    var dropped = current.dropped
+                                    var latestStatus = current.status
+                                    withTimeoutOrNull(debounce) {
+                                        while (latestStatus == JobStatus.RUNNING) {
+                                            signal?.throwIfAborted()
+                                            record.change.receive()
+                                            val more = record.readIncremental()
+                                            if (more.output.isNotEmpty()) extra.append(more.output)
+                                            dropped = dropped || more.dropped
+                                            latestStatus = more.status
+                                        }
+                                    }
+                                    val tail = record.readIncremental()
+                                    if (tail.output.isNotEmpty()) extra.append(tail.output)
+                                    current = JobRead(
+                                        output = extra.toString(),
+                                        status = tail.status,
+                                        exitCode = tail.exitCode,
+                                        dropped = dropped || tail.dropped,
+                                        logPath = tail.logPath ?: current.logPath,
+                                    )
                                 }
                             }
-                            val tail = record.readIncremental()
-                            if (tail.output.isNotEmpty()) extra.append(tail.output)
-                            current = JobRead(
-                                output = extra.toString(),
-                                status = tail.status,
-                                exitCode = tail.exitCode,
-                                dropped = dropped || tail.dropped,
-                                logPath = tail.logPath ?: current.logPath,
-                            )
+                            current
                         }
                     }
-                    current
+                } finally {
+                    unsubscribe?.invoke()
                 }
             }
+            signal?.throwIfAborted()
             return read ?: record.readIncremental()
+        } catch (cancelled: CancellationException) {
+            signal?.throwIfAborted()
+            throw cancelled
         } finally {
             record.endWait()
         }
@@ -338,7 +539,7 @@ class JobRegistry(
         try {
             val exitCode = runner.run(record.command) { chunk ->
                 record.append(chunk)
-                publishOutput()
+                if (!record.hidden) publishOutput()
             }
             settle(record, exitCode, null, false)
         } catch (cancelled: CancellationException) {
@@ -378,7 +579,9 @@ class JobRegistry(
             present
         }
         if (!registered) return
-        publish(persist = true)
+        if (!record.hidden) {
+            publish(persist = true)
+        }
         if (notify) {
             val finished = snapshot ?: return
             try {
@@ -420,6 +623,7 @@ class JobRegistry(
 
     private fun currentSnapshots(): List<JobSnapshot> = synchronized(lock) {
         records.values
+            .filter { !it.hidden }
             .sortedWith(compareBy({ it.startedAt }, { it.sequence }))
             .map { it.snapshot() }
     }
@@ -547,7 +751,7 @@ class JobRegistry(
         val command: String,
         val startedAt: Long,
         val runner: BackgroundCommandRunner?,
-        val logFile: File? = null,
+        var logFile: File? = null,
         private val initialOutputBytes: Long = 0L,
     ) {
         val lock = Any()
@@ -561,6 +765,8 @@ class JobRegistry(
         var awaiters = 0
         var awaited = false
         var killRequested = false
+        @Volatile
+        var hidden = false
         private var logWriter: BufferedWriter? = null
         private var logBytesWritten = 0L
         private var logTruncated = false
@@ -569,12 +775,24 @@ class JobRegistry(
         var coroutine: Job? = null
 
         fun append(chunk: String) {
-            ring.append(chunk)
             synchronized(lock) {
+                ring.append(chunk)
                 appendToLogLocked(chunk)
             }
             change.trySend(Unit)
         }
+
+        fun flushRingToLogLocked(file: File) {
+            if (logFile == null) {
+                logFile = file
+            }
+            val (buffered, _) = ring.snapshot()
+            if (buffered.isNotEmpty()) {
+                appendToLogLocked(buffered)
+            }
+        }
+
+        fun readIncrementalLockedForPromotion(): JobRead = readIncrementalLocked()
 
         private fun appendToLogLocked(chunk: String) {
             val file = logFile ?: return
@@ -622,8 +840,9 @@ class JobRegistry(
 
         fun readTail(): JobRead = synchronized(lock) {
             val (ringOutput, dropped) = ring.snapshot()
-            val output = if (ringOutput.isEmpty() && logFile?.isFile == true && status != JobStatus.RUNNING) {
-                readTailFromFile(logFile, SETTLED_LIMIT)
+            val file = logFile
+            val output = if (ringOutput.isEmpty() && file?.isFile == true && status != JobStatus.RUNNING) {
+                readTailFromFile(file, SETTLED_LIMIT)
             } else {
                 ringOutput
             }

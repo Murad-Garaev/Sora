@@ -46,4 +46,29 @@ class PromptPathsTest {
         assertTrue(section.contains("- Photos (/storage/emulated/0/DCIM/Camera)"))
         assertFalse(section.contains("Camera): "))
     }
+
+    @Test
+    fun extraSkillDirsAreListedWhenPresent() {
+        val rwSection = buildPathsSection(
+            skillsDir = "/home/user/.sora/skills",
+            appDataDir = "/home/user/.sora",
+            sharedStorage = false,
+            mounts = emptyList(),
+            readOnly = false,
+            sharedStorageRoot = null,
+            extraSkillDirs = listOf("~/.agents/skills", "~/.claude/skills"),
+        )
+        assertTrue(rwSection.contains("Skills: /home/user/.sora/skills (also checks: ~/.agents/skills, ~/.claude/skills)."))
+
+        val roSection = buildPathsSection(
+            skillsDir = "/home/user/.sora/skills",
+            appDataDir = "/home/user/.sora",
+            sharedStorage = false,
+            mounts = emptyList(),
+            readOnly = true,
+            sharedStorageRoot = null,
+            extraSkillDirs = listOf("~/.agents/skills"),
+        )
+        assertTrue(roSection.contains("Cross-harness skill directories: ~/.agents/skills."))
+    }
 }

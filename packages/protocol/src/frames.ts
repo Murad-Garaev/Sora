@@ -363,7 +363,7 @@ export type ClientFrame =
   | SyncEventFrame
   | PingFrame
 
-export type SuperHostChangeReason = 'init' | 'switch' | 'failover_revoke'
+export type SuperHostChangeReason = 'init' | 'switch' | 'failover_revoke' | 'failover' | 'cleared'
 
 export interface SuperHostInfo {
   deviceId: string
@@ -775,7 +775,13 @@ export function parseServerFrame(value: unknown): ServerFrame {
       return { type: 'memory_changed', version: requireNumber(value, 'version') }
     case 'super_host_changed': {
       const reason = value.reason
-      if (reason !== 'init' && reason !== 'switch' && reason !== 'failover_revoke') {
+      if (
+        reason !== 'init' &&
+        reason !== 'switch' &&
+        reason !== 'failover_revoke' &&
+        reason !== 'failover' &&
+        reason !== 'cleared'
+      ) {
         throw new ProtocolError('super_host_changed.reason is invalid')
       }
       return {

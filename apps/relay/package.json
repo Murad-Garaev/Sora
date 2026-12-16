@@ -1,6 +1,6 @@
 {
   "name": "@sora/relay",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "description": "Relay, account, presence and shared memory server for Sora devices",

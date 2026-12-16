@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildGitHubApiCandidateUrls,
+  checkGitHubUpdate,
   compareSemver,
   evaluateGitHubRelease,
+  LATEST_RELEASE_API,
   LATEST_RELEASE_PAGE,
   selectPlatformAsset,
 } from "../src/main/updater.js";
@@ -125,5 +128,53 @@ describe("desktop GitHub release updater", () => {
       releaseNotes: "New features",
       downloadUrl: "https://github.com/Sadami3066/Sora/releases/download/v2.2.0/Sora-2.2.0.AppImage",
     });
+  });
+
+  it("expands GitHub API candidates and fails over when direct route fails or returns invalid payload", async () => {
+    expect(buildGitHubApiCandidateUrls()).toEqual([
+      LATEST_RELEASE_API,
+      `https://gh-proxy.com/${LATEST_RELEASE_API}`,
+      `https://ghfast.top/${LATEST_RELEASE_API}`,
+    ]);
+
+    const seen: string[] = [];
+    const result = await checkGitHubUpdate("0.1.3", "linux", "x64", async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      seen.push(url);
+      if (url === LATEST_RELEASE_API) {
+        throw new Error("ETIMEDOUT");
+      }
+      if (url.startsWith("https://gh-proxy.com/")) {
+        return new Response(JSON.stringify({ invalid: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          tag_name: "v0.1.4",
+          body: "Fixes",
+          assets: [
+            {
+              name: "Sora-0.1.4-x86_64.AppImage",
+              browser_download_url: "https://github.com/Sadami3066/Sora/releases/download/v0.1.4/Sora-0.1.4-x86_64.AppImage",
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    expect(seen).toEqual(buildGitHubApiCandidateUrls());
+    expect(result).toMatchObject({
+      status: "update_available",
+      latestVersion: "0.1.4",
+      downloadUrl: "https://github.com/Sadami3066/Sora/releases/download/v0.1.4/Sora-0.1.4-x86_64.AppImage",
+    });
+
+    const direct404Seen: string[] = [];
+    const notFound = await checkGitHubUpdate("0.1.3", "linux", "x64", async (input) => {
+      direct404Seen.push(typeof input === "string" ? input : input.toString());
+      return new Response("Not Found", { status: 404 });
+    });
+    expect(direct404Seen).toEqual([LATEST_RELEASE_API]);
+    expect(notFound).toMatchObject({ status: "error", error: "HTTP 404" });
   });
 });

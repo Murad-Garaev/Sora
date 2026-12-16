@@ -14,7 +14,6 @@ import { Button, NoticeBar, StatusDot } from "../../ui";
 import { AskQuestionCard } from "./AskQuestionCard";
 import { MessageAnchorRail } from "./MessageAnchorRail";
 import { useChatScroll } from "./scrollPolicy";
-import { SelectionReplyBar } from "./SelectionReplyBar";
 import { StreamingTurnView } from "./StreamingTurnView";
 import { TurnItem } from "./TurnItem";
 
@@ -284,6 +283,7 @@ export function MessageList({
             compactProcess={compactProcess}
             dark={dark}
             canRetry={canRetry}
+            onQuote={onQuote}
             onRetry={onRetry}
             onLayoutTick={scheduleStickToBottom}
           />
@@ -460,8 +460,6 @@ export function MessageList({
         activeTurnId={activeTurnId}
         onJumpToIndex={handleJumpToIndex}
       />
-
-      <SelectionReplyBar containerRef={scrollRef} onQuote={onQuote} />
     </div>
   );
 }

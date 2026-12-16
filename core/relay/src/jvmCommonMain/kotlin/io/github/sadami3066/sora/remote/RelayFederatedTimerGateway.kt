@@ -40,6 +40,7 @@ class RelayFederatedTimerGateway(
     private val localBotExists: suspend (String) -> Boolean,
     private val localDeviceIdProvider: () -> String,
     private val localDeviceNameProvider: () -> String,
+    private val groupExists: (suspend (String) -> Boolean)? = null,
 ) : FederatedTimerGateway {
 
     private sealed interface TimerSource {
@@ -219,7 +220,14 @@ class RelayFederatedTimerGateway(
         val (first, second) = resolveTarget(targetBotRef)
         if (second == null) {
             val cleanSuperTarget = first
-            val cleanMembers = if (SuperRuntime.isGroupTimerTarget(cleanSuperTarget)) {
+            val isGroup = SuperRuntime.isGroupTimerTarget(cleanSuperTarget)
+            if (isGroup) {
+                val gid = SuperRuntime.groupIdFromTimerTarget(cleanSuperTarget)
+                if (gid == null || (groupExists != null && !groupExists(gid))) {
+                    throw FederatedTimerException("bad_request", "Target team not found: ${gid ?: cleanSuperTarget}")
+                }
+            }
+            val cleanMembers = if (isGroup) {
                 targetMemberBotRefs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             } else {
                 emptyList()
@@ -242,6 +250,22 @@ class RelayFederatedTimerGateway(
                     ),
                 ) ?: throw FederatedTimerException("bad_request", "Target Sora session not found")
                 return entryForRemoteSuper(saved)
+            }
+            if (mode == SuperHostMode.LOCAL_HOST) {
+                val sr = superRuntime()
+                if (sr != null) {
+                    val saved = sr.saveSuperTimer(
+                        id = null,
+                        request = trigger.toSuperTimerSaveRequest(
+                            name = cleanName,
+                            prompt = cleanPrompt,
+                            enabled = enabled,
+                            targetBotId = cleanSuperTarget,
+                            targetMemberBotRefs = cleanMembers,
+                        ),
+                    ) ?: throw FederatedTimerException("bad_request", "Target Sora session not found")
+                    return entryForLocal(saved)
+                }
             }
             val created = timerService().create(
                 name = cleanName,
@@ -330,6 +354,28 @@ class RelayFederatedTimerGateway(
                     if (destSecond != null && !localBotExists(destTargetBotId)) {
                         throw FederatedTimerException("bad_request", "Target bot not found: $destTargetBotId")
                     }
+                    if (destSecond == null && SuperRuntime.isGroupTimerTarget(destTargetBotId)) {
+                        val gid = SuperRuntime.groupIdFromTimerTarget(destTargetBotId)
+                        if (gid == null || (groupExists != null && !groupExists(gid))) {
+                            throw FederatedTimerException("bad_request", "Target team not found: ${gid ?: destTargetBotId}")
+                        }
+                    }
+                    if (destSecond == null && superMode() == SuperHostMode.LOCAL_HOST) {
+                        val sr = superRuntime()
+                        if (sr != null) {
+                            val saved = sr.saveSuperTimer(
+                                id = id,
+                                request = mergedTrigger.toSuperTimerSaveRequest(
+                                    name = mergedName,
+                                    prompt = mergedPrompt,
+                                    enabled = mergedEnabled,
+                                    targetBotId = destTargetBotId,
+                                    targetMemberBotRefs = mergedMemberRefs,
+                                ),
+                            ) ?: return null
+                            return entryForLocal(saved)
+                        }
+                    }
                     val updated = timerService().update(
                         id,
                         TimerPatch(
@@ -409,8 +455,13 @@ class RelayFederatedTimerGateway(
         val found = findTimerSource(id, sourceDeviceId) ?: return null
         return when (val src = found.second) {
             is TimerSource.Local -> {
-                val updated = timerService().update(id, TimerPatch(enabled = enabled)) ?: return null
-                entryForLocal(updated.toSuperTimerItem())
+                if (superMode() == SuperHostMode.LOCAL_HOST && isSuperManagedRef(found.first.timer.targetBotId)) {
+                    val updated = superRuntime()?.toggleSuperTimer(id, enabled) ?: return null
+                    entryForLocal(updated)
+                } else {
+                    val updated = timerService().update(id, TimerPatch(enabled = enabled)) ?: return null
+                    entryForLocal(updated.toSuperTimerItem())
+                }
             }
             is TimerSource.RemoteSuper -> {
                 if (superMode() != SuperHostMode.REMOTE_CLIENT) {
@@ -434,7 +485,7 @@ class RelayFederatedTimerGateway(
         sourceDeviceId: String?,
     ): Boolean {
         val found = findTimerSource(id, sourceDeviceId) ?: return false
-        return deleteFromSource(id, found.second)
+        return deleteFromSource(id, found.second, found.first.timer.targetBotId)
     }
 
     override suspend fun runTimerNow(
@@ -466,8 +517,14 @@ class RelayFederatedTimerGateway(
         }
     }
 
-    private suspend fun deleteFromSource(id: String, source: TimerSource): Boolean = when (source) {
-        is TimerSource.Local -> timerService().delete(id)
+    private suspend fun deleteFromSource(id: String, source: TimerSource, targetBotId: String = ""): Boolean = when (source) {
+        is TimerSource.Local -> {
+            if (superMode() == SuperHostMode.LOCAL_HOST && isSuperManagedRef(targetBotId)) {
+                superRuntime()?.deleteSuperTimer(id) ?: false
+            } else {
+                timerService().delete(id)
+            }
+        }
         is TimerSource.RemoteSuper -> {
             if (superMode() != SuperHostMode.REMOTE_CLIENT) {
                 throw FederatedTimerException("conflict", "Super host is offline or switching")

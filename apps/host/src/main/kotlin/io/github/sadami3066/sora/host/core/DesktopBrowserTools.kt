@@ -4,6 +4,8 @@ import io.github.sadami3066.sora.host.brand.AppBrand
 import io.github.sadami3066.sora.runtime.SessionBinding
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
 import io.github.sadami3066.sora.sdk.ai.ImageContent
+import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
+import io.github.sadami3066.sora.sdk.ai.RunSignal
 import io.github.sadami3066.sora.sdk.ai.TextContent
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
 import io.github.sadami3066.sora.sdk.coding.tools.textResult
@@ -73,7 +75,8 @@ class DesktopBrowserBridgeClient(
 
     fun isAvailable(): Boolean = resolveEndpoint() != null
 
-    suspend fun postAction(payload: JsonObject): JsonObject = withContext(Dispatchers.IO) {
+    suspend fun postAction(payload: JsonObject, signal: RunSignal? = null): JsonObject = withContext(Dispatchers.IO) {
+        signal?.throwIfAborted()
         val endpoint = resolveEndpoint()
             ?: return@withContext buildJsonObject {
                 put("ok", false)
@@ -88,8 +91,15 @@ class DesktopBrowserBridgeClient(
             .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
             .build()
 
-        runCatching {
-            val response = http.send(request, HttpResponse.BodyHandlers.ofString())
+        val callThread = Thread.currentThread()
+        val future = http.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+        val unsubscribe = signal?.onAbort {
+            future.cancel(true)
+            callThread.interrupt()
+        }
+        try {
+            val response = future.get()
+            signal?.throwIfAborted()
             val body = response.body().orEmpty().trim()
             if (body.isEmpty()) {
                 buildJsonObject {
@@ -99,11 +109,28 @@ class DesktopBrowserBridgeClient(
             } else {
                 json.parseToJsonElement(body).jsonObject
             }
-        }.getOrElse { err ->
+        } catch (aborted: RequestAbortedException) {
+            throw aborted
+        } catch (interrupted: InterruptedException) {
+            if (signal?.isAborted == true) {
+                throw RequestAbortedException(signal.reason ?: "Operation aborted")
+            }
             buildJsonObject {
                 put("ok", false)
-                put("error", "Desktop browser bridge failed: ${err.message ?: err.javaClass.simpleName}")
+                put("error", "Desktop browser bridge interrupted")
             }
+        } catch (err: Exception) {
+            if (signal?.isAborted == true) {
+                throw RequestAbortedException(signal.reason ?: "Operation aborted")
+            }
+            val cause = (err as? java.util.concurrent.ExecutionException)?.cause ?: err
+            buildJsonObject {
+                put("ok", false)
+                put("error", "Desktop browser bridge failed: ${cause.message ?: cause.javaClass.simpleName}")
+            }
+        } finally {
+            unsubscribe?.invoke()
+            Thread.interrupted()
         }
     }
 }
@@ -237,7 +264,7 @@ fun desktopBrowserTool(
             }
             put("approved", true)
         }
-        val response = bridge.postAction(sanitizedArgs)
+        val response = bridge.postAction(sanitizedArgs, signal)
 
         val ok = (response["ok"] as? JsonPrimitive)?.booleanOrNull == true
         if (!ok) {

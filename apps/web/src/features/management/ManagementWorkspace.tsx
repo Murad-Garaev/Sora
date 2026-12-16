@@ -3,6 +3,7 @@ import { IconKeyboard, IconTopologyStar3, IconUserCircle } from "@tabler/icons-r
 import { useI18n } from "../../i18n";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { useUpdateStore } from "../../stores/updateStore";
 import { Button, NoticeBar } from "../../ui";
 import { AppearanceSettings } from "../settings/AppearanceSettings";
 import { ArchivedSettings } from "../settings/ArchivedSettings";
@@ -92,6 +93,7 @@ export function ManagementWorkspace({
 }) {
   const { t } = useI18n();
   const isElectron = useConnectionStore((s) => Boolean(s.desktopEnv?.isElectron));
+  const hasDesktopUpdate = useUpdateStore((s) => s.result?.status === "update_available");
   const settingsError = useSettingsStore((s) => s.settingsError);
   const clearSettingsError = useSettingsStore((s) => s.clearSettingsError);
 
@@ -324,7 +326,14 @@ export function ManagementWorkspace({
                       <span className="flex shrink-0 items-center justify-center opacity-80">
                         {item.icon}
                       </span>
-                      <span className="truncate">{item.label}</span>
+                      <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
+                      {item.id === "diagnostics" && hasDesktopUpdate && (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ background: "var(--pi-accent)" }}
+                        />
+                      )}
                     </button>
                   );
                 })}

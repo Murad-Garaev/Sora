@@ -259,7 +259,7 @@ class MiniappAgentService(
 
     private fun prepareAgentDirectory(root: File): File {
         val directory = File(root, AGENT_DIR).apply { mkdirs() }
-        listOf("SYSTEM.md", "APPEND_SYSTEM.md", "AGENTS.md", "settings.json", "models.json", "mcp.json").forEach { name ->
+        listOf("APPEND_SYSTEM.md", "AGENTS.md", "settings.json", "models.json", "mcp.json").forEach { name ->
             val source = File(agentDir, name)
             if (source.isFile) source.copyTo(File(directory, name), overwrite = true)
         }

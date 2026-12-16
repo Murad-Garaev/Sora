@@ -405,6 +405,7 @@ class RelayEventMapperTest {
             miniappTools = false,
             memoryScope = "WORK_ONLY",
             memoryDispatch = true,
+            systemShell = "adb",
         )
         val hello = RelayFrames.hello(
             deviceId = "dev-1",

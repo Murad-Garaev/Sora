@@ -247,8 +247,8 @@ User's instruction:
 
 ```text
 <paths>
-Skills: <agentDir>/skills.
-App data: <appDataDir>. Bash and file tools use these real paths.
+Skills: <agentDir>/skills (also checks: ~/.agents/skills, ...).  # Desktop extraSkillDirs when present
+App data: <appDataDir>. Shell and file tools use these real paths.
 Shared storage: /storage/emulated/0 — all user files are readable and writable. Do not delete or overwrite user files unless the user asks.
 Mounted directories:
 - <name> (<path>): <description>
@@ -319,9 +319,11 @@ References are relative to <baseDir>.
 ## 每轮 system prompt 更新
 
 - 会话创建：`initialSystemPromptSections = currentSections()` 写入初始 system message。
-- 每次用户 prompt 前：SDK `AgentSession.runPrompt` 调 `syncSystemPromptIfNeeded()`，位置 `Sora-KotlinSDK/pi-coding-agent/src/commonMain/kotlin/io/github/sadami3066/sora/sdk/coding/session/AgentSession.kt:705`。
+- 每次用户 prompt 前：SDK `AgentSession.runPrompt` 调 `syncSystemPromptIfNeeded()`，位置 `Sora-KotlinSDK/pi-coding-agent/src/commonMain/kotlin/io/github/sadami3066/sora/sdk/coding/session/AgentSession.kt`。
 - 对比上一轮 sections，只把变化的 section 作为一条 `SystemMessage(content="", sections=patch)` 追加到会话；没有变化就不追加。
 - `memory` section 更新即走这条路径；当前轮生成期间不会变。
+- **KV Cache 稳定性约束**：系统提示词不放易变实时计数：`active_goal` 只含静态 `Objective / Phase / goalId`（不放 `Rounds` / `revision`）；运行中的后台 `job` 在压缩后通过一次性 `CustomMessageEntry(display=false)`（`sora.running_jobs_notice`）注入上下文而非写入系统提示词；Sora 统筹 `<available_bots>` 不含 `online=` / `state=`，而是在用户轮消息前拼 `[bots_status ...]` 并在历史回放中由 `sanitizeHistory` 剥离；`group` 工具与 `<available_groups>` 仅在存在启用群组时注入。
+- **能力条件过滤**：Android 未就绪 Linux 环境（`!bashAvailable`）时不暴露 `bash`；`system_shell` 随 `ADB / Root` 访问权限自动注册；桌面端传入 `supportsPlugins = false` 隐藏插件文案。
 
 ---
 

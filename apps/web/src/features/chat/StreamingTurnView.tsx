@@ -1,16 +1,18 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { IconAlertCircle, IconLoader2 } from "@tabler/icons-react";
 import { useI18n } from "../../i18n";
 import { useStreamStore } from "../../stores/streamStore";
-import { Button } from "../../ui";
+import { Button, ContextMenu, ContextMenuItem } from "../../ui";
 import { BrandIcon, PiActivityIcon } from "../shared/BrandAssets";
 import { renderTurnBlock } from "./TurnItem";
+import { useScopedSelection } from "./useScopedSelection";
 
 export function StreamingTurnView({
   sessionId,
   compactProcess,
   dark,
   canRetry = true,
+  onQuote,
   onRetry,
   onLayoutTick,
 }: {
@@ -18,11 +20,29 @@ export function StreamingTurnView({
   compactProcess: boolean;
   dark: boolean;
   canRetry?: boolean;
+  onQuote?: (text: string) => void;
   onRetry: () => void;
   onLayoutTick: () => void;
 }) {
   const { t } = useI18n();
   const liveRun = useStreamStore((s) => s.activeBySession[sessionId]);
+  const {
+    containerRef,
+    selectedText,
+    captureSelection,
+    handleMenuOpenChange,
+    resolveCopyText,
+    resolveQuoteText,
+  } = useScopedSelection();
+
+  const streamCopyText = useMemo(() => {
+    if (!liveRun) return "";
+    return liveRun.blocks
+      .filter((b) => b.kind === "text")
+      .map((b) => b.text.trim())
+      .filter(Boolean)
+      .join("\n\n");
+  }, [liveRun]);
 
   const lastBlk = liveRun?.blocks[liveRun.blocks.length - 1];
   const lastSize =
@@ -54,8 +74,18 @@ export function StreamingTurnView({
     }
   }
 
+  const copyValue = resolveCopyText(streamCopyText);
+  const quoteValue = resolveQuoteText(streamCopyText, 140);
+
   return (
-    <div className="py-2">
+    <ContextMenu
+      onOpenChange={handleMenuOpenChange}
+      trigger={
+        <div
+          ref={containerRef}
+          onContextMenuCapture={captureSelection}
+          className="py-2"
+        >
       {liveRun.retrying && (
         <div
           className="mb-2 inline-flex items-center gap-1.5 text-[12px] font-medium"
@@ -152,6 +182,29 @@ export function StreamingTurnView({
           </div>
         </div>
       )}
-    </div>
+        </div>
+      }
+    >
+      <ContextMenuItem
+        icon={<BrandIcon name="action/copy" size={14} />}
+        label={t("chat.copy")}
+        disabled={!copyValue && !selectedText}
+        onSelect={() => {
+          const text = resolveCopyText(streamCopyText);
+          if (text) void navigator.clipboard?.writeText(text);
+        }}
+      />
+      {onQuote && (
+        <ContextMenuItem
+          icon={<BrandIcon name="action/quote" size={14} />}
+          label={t("chat.quote")}
+          disabled={!quoteValue && !selectedText}
+          onSelect={() => {
+            const text = resolveQuoteText(streamCopyText, 140);
+            if (text) onQuote(text);
+          }}
+        />
+      )}
+    </ContextMenu>
   );
 }

@@ -66,6 +66,7 @@ class DevPackageManager(
     private val cwd: () -> String,
     private val ready: () -> Boolean,
     private val notifier: DevPackageNotifier,
+    private val routeSelector: DownloadRouteSelector? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(DevPackagesState())
@@ -126,6 +127,7 @@ class DevPackageManager(
             postInstall = bundle.postInstallCommand,
             mirrorUrls = bundle.mirrorUrls,
             downloads = bundle.downloads,
+            autoSelectMirror = bundle.autoSelectMirror,
         )
     }
 
@@ -186,9 +188,10 @@ class DevPackageManager(
         postInstall: String? = null,
         mirrorUrls: List<String> = emptyList(),
         downloads: List<DevDownload> = emptyList(),
+        autoSelectMirror: Boolean = false,
     ) {
         val ids = packageIds.distinct().filter { DevPackageCatalog.packageById(it) != null }
-        if (ids.isEmpty() && mirrorUrls.isEmpty() && downloads.isEmpty()) return
+        if (ids.isEmpty() && mirrorUrls.isEmpty() && downloads.isEmpty() && !autoSelectMirror) return
         if (running.get()) {
             _state.update { it.copy(error = strings.text(R.string.dev_error_busy)) }
             return
@@ -211,24 +214,80 @@ class DevPackageManager(
             }
             notifier.notifyInstall(label, strings.text(R.string.dev_stage_updating), null)
             try {
+                val rankedMirrors = if (mirrorUrls.isEmpty() && routeSelector != null) {
+                    routeSelector.selectApkMirrors()
+                } else {
+                    emptyList()
+                }
+                var activeMirrorIndex = -1
                 if (mirrorUrls.isNotEmpty()) {
                     val stage = strings.text(R.string.dev_stage_mirror)
                     _state.update { it.copy(operation = it.operation?.copy(stage = stage)) }
                     notifier.notifyInstall(label, stage, null)
                     val mirror = execute(environment, writeRepositoriesCommand(mirrorUrls), TIMEOUT_UPDATE_SECONDS)
                     if (mirror.exitCode != 0) throw IllegalStateException(failureMessage(mirror))
+                    val updateStage = strings.text(R.string.dev_stage_updating)
+                    _state.update { it.copy(operation = it.operation?.copy(stage = updateStage)) }
+                    notifier.notifyInstall(label, updateStage, null)
+                    val update = execute(environment, "apk update", TIMEOUT_UPDATE_SECONDS)
+                    if (update.exitCode != 0) throw IllegalStateException(failureMessage(update))
+                } else if (autoSelectMirror && rankedMirrors.isNotEmpty()) {
+                    val stage = strings.text(R.string.dev_stage_mirror)
+                    _state.update { it.copy(operation = it.operation?.copy(stage = stage)) }
+                    notifier.notifyInstall(label, stage, null)
+                    val updateStage = strings.text(R.string.dev_stage_updating)
+                    _state.update { it.copy(operation = it.operation?.copy(stage = updateStage)) }
+                    notifier.notifyInstall(label, updateStage, null)
+                    activeMirrorIndex = runApkUpdateWithFailover(environment, rankedMirrors)
+                } else {
+                    val updateStage = strings.text(R.string.dev_stage_updating)
+                    _state.update { it.copy(operation = it.operation?.copy(stage = updateStage)) }
+                    notifier.notifyInstall(label, updateStage, null)
+                    val update = execute(environment, "apk update", TIMEOUT_UPDATE_SECONDS)
+                    if (update.exitCode != 0) {
+                        if (rankedMirrors.isNotEmpty()) {
+                            activeMirrorIndex = runApkUpdateWithFailover(
+                                environment = environment,
+                                mirrors = rankedMirrors,
+                                initialFailure = update,
+                            )
+                        } else {
+                            throw IllegalStateException(failureMessage(update))
+                        }
+                    }
                 }
-                val updateStage = strings.text(R.string.dev_stage_updating)
-                _state.update { it.copy(operation = it.operation?.copy(stage = updateStage)) }
-                notifier.notifyInstall(label, updateStage, null)
-                val update = execute(environment, "apk update", TIMEOUT_UPDATE_SECONDS)
-                if (update.exitCode != 0) throw IllegalStateException(failureMessage(update))
                 if (ids.isNotEmpty()) {
                     val stage = strings.text(R.string.dev_stage_installing)
                     _state.update { it.copy(operation = it.operation?.copy(stage = stage)) }
                     notifier.notifyInstall(label, stage, null)
-                    val result = execute(environment, "apk add ${ids.joinToString(" ")}", TIMEOUT_INSTALL_SECONDS)
-                    if (result.exitCode != 0) throw IllegalStateException(failureMessage(result))
+                    val addCommand = "apk add ${ids.joinToString(" ")}"
+                    var addResult = execute(environment, addCommand, TIMEOUT_INSTALL_SECONDS)
+                    if (addResult.exitCode != 0 && mirrorUrls.isEmpty() && rankedMirrors.isNotEmpty()) {
+                        for ((idx, mirror) in rankedMirrors.withIndex()) {
+                            if (idx == activeMirrorIndex) continue
+                            val mirrorResult = execute(
+                                environment,
+                                writeRepositoriesCommand(mirror.repositoryLines),
+                                TIMEOUT_UPDATE_SECONDS,
+                            )
+                            if (mirrorResult.exitCode != 0) {
+                                addResult = mirrorResult
+                                continue
+                            }
+                            val updateRetry = execute(environment, "apk update", TIMEOUT_UPDATE_SECONDS)
+                            if (updateRetry.exitCode != 0) {
+                                addResult = updateRetry
+                                continue
+                            }
+                            val addRetry = execute(environment, addCommand, TIMEOUT_INSTALL_SECONDS)
+                            addResult = addRetry
+                            if (addRetry.exitCode == 0) break
+                        }
+                    }
+                    if (addResult.exitCode != 0) throw IllegalStateException(failureMessage(addResult))
+                }
+                if (routeSelector != null && (autoSelectMirror || "py3-pip" in ids || "npm" in ids)) {
+                    configurePackageRegistries(environment, routeSelector)
                 }
                 downloads.forEachIndexed { index, download ->
                     val stage = strings.text(
@@ -241,15 +300,15 @@ class DevPackageManager(
                         it.copy(operation = it.operation?.copy(stage = stage, progress = progress))
                     }
                     notifier.notifyInstall(label, stage, progress)
-                    val downloadResult = execute(environment, download.installCommand(), TIMEOUT_DOWNLOAD_SECONDS)
+                    val urls = routeSelector?.selectUrlsFor(download.url) ?: listOf(download.url)
+                    val downloadResult = execute(environment, download.installCommand(urls), TIMEOUT_DOWNLOAD_SECONDS)
                     if (downloadResult.exitCode != 0) throw IllegalStateException(failureMessage(downloadResult))
                 }
                 if (!postInstall.isNullOrBlank()) {
                     val stage = strings.text(R.string.dev_stage_python)
                     _state.update { it.copy(operation = it.operation?.copy(stage = stage, progress = null)) }
                     notifier.notifyInstall(label, stage, null)
-                    val post = execute(environment, postInstall, TIMEOUT_POST_SECONDS)
-                    if (post.exitCode != 0) throw IllegalStateException(failureMessage(post))
+                    runPostInstall(environment, postInstall)
                 }
                 val inventory = queryInstalled(environment)
                 _state.update {
@@ -322,7 +381,71 @@ class DevPackageManager(
         packageInfo.displayNameRes?.let(strings::text) ?: packageInfo.displayName
 
     private fun failureMessage(result: ShellResult): String =
-        result.output.takeLast(600).trim().ifBlank { strings.text(R.string.dev_error_generic) }
+        extractFailureMessage(result.output, strings.text(R.string.dev_error_generic))
+
+    private suspend fun runApkUpdateWithFailover(
+        environment: HostEnvironment,
+        mirrors: List<ApkMirror>,
+        initialFailure: ShellResult? = null,
+    ): Int {
+        var lastFailure: ShellResult? = initialFailure
+        for ((index, mirror) in mirrors.withIndex()) {
+            val writeResult = execute(
+                environment,
+                writeRepositoriesCommand(mirror.repositoryLines),
+                TIMEOUT_UPDATE_SECONDS,
+            )
+            if (writeResult.exitCode != 0) {
+                lastFailure = writeResult
+                continue
+            }
+            val update = execute(environment, "apk update", TIMEOUT_UPDATE_SECONDS)
+            if (update.exitCode == 0) return index
+            lastFailure = update
+        }
+        throw IllegalStateException(
+            lastFailure?.let(::failureMessage) ?: strings.text(R.string.dev_error_generic),
+        )
+    }
+
+    private suspend fun configurePackageRegistries(
+        environment: HostEnvironment,
+        selector: DownloadRouteSelector,
+    ) {
+        val pypi = selector.selectPypiUrls().firstOrNull()
+        val npm = selector.selectNpmUrls().firstOrNull()
+        val commands = buildList {
+            if (pypi != null) {
+                val pipConf = "[global]\nindex-url = $pypi\n"
+                add("mkdir -p /etc && printf '%s' ${shellQuote(pipConf)} > /etc/pip.conf")
+            }
+            if (npm != null) {
+                val npmRc = "registry=$npm\n"
+                add("mkdir -p /root && printf '%s' ${shellQuote(npmRc)} > /root/.npmrc")
+            }
+        }
+        if (commands.isNotEmpty()) {
+            execute(environment, commands.joinToString(" && "), TIMEOUT_UPDATE_SECONDS)
+        }
+    }
+
+    private suspend fun runPostInstall(environment: HostEnvironment, postInstall: String) {
+        if (routeSelector != null && postInstall.contains("pip install")) {
+            val pypiUrls = routeSelector.selectPypiUrls()
+            var lastFailure: ShellResult? = null
+            for (indexUrl in pypiUrls) {
+                val rewritten = postInstall.replaceFirst("pip install", "pip install -i ${shellQuote(indexUrl)}")
+                val result = execute(environment, rewritten, TIMEOUT_POST_SECONDS)
+                if (result.exitCode == 0) return
+                lastFailure = result
+            }
+            throw IllegalStateException(
+                lastFailure?.let(::failureMessage) ?: strings.text(R.string.dev_error_generic),
+            )
+        }
+        val post = execute(environment, postInstall, TIMEOUT_POST_SECONDS)
+        if (post.exitCode != 0) throw IllegalStateException(failureMessage(post))
+    }
 
     private fun writeRepositoriesCommand(lines: List<String>): String {
         val content = lines.joinToString(separator = "\n", postfix = "\n")
@@ -339,5 +462,60 @@ class DevPackageManager(
         private const val TIMEOUT_UNINSTALL_SECONDS = 120L
         private const val TIMEOUT_POST_SECONDS = 600L
         private const val TIMEOUT_DOWNLOAD_SECONDS = 600L
+        private const val MAX_FAILURE_CHARS = 300
+        private val ERROR_LINE_HINTS = listOf(
+            "error:",
+            "failed",
+            "fatal",
+            "dns:",
+            "curl:",
+            "timed out",
+            "could not resolve",
+            "unable to",
+            "permission denied",
+            "no space left",
+            "checksum",
+            "mismatch",
+            "404",
+            "403",
+            "429",
+            "502",
+            "503",
+            "失败",
+        )
+        private val NOISE_LINE_HINTS = listOf(
+            "% total",
+            "--:--:--",
+        )
+
+        internal fun extractFailureMessage(output: String, fallback: String): String {
+            val lines = output.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+            if (lines.isEmpty()) return fallback
+            val errorLines = lines
+                .filter { line ->
+                    val lower = line.lowercase()
+                    ERROR_LINE_HINTS.any { hint -> lower.contains(hint) }
+                }
+                .distinct()
+                .take(3)
+            val chosen = if (errorLines.isNotEmpty()) {
+                errorLines
+            } else {
+                lines.filterNot { line ->
+                    val lower = line.lowercase()
+                    NOISE_LINE_HINTS.any { hint -> lower.contains(hint) }
+                }.takeLast(3).ifEmpty { lines.takeLast(3) }
+            }
+            val joined = chosen.joinToString("\n").trim()
+            if (joined.isEmpty()) return fallback
+            return if (joined.length <= MAX_FAILURE_CHARS) {
+                joined
+            } else {
+                joined.take(MAX_FAILURE_CHARS).trimEnd()
+            }
+        }
     }
 }

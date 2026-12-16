@@ -295,6 +295,21 @@ class BotDispatchTracker(
 
     fun cardById(cardId: String): DispatchedCardRef? = cardCache[cardId]
 
+    fun allCards(): List<DispatchedCardRef> = cardCache.values.sortedBy { it.createdAt }
+
+    fun putCards(cards: List<DispatchedCardRef>) {
+        if (cards.isEmpty()) return
+        cards.forEach { card ->
+            cardCache[card.cardId] = card
+        }
+        val excess = cardCache.size - MAX_CACHED_CARDS
+        if (excess > 0) {
+            cardCache.values.sortedBy { it.createdAt }.take(excess).forEach { old ->
+                cardCache.remove(old.cardId)
+            }
+        }
+    }
+
     suspend fun readSettings(): SuperRuntimeSettings {
         ensure()
         return _settings.value
@@ -472,6 +487,7 @@ class BotDispatchTracker(
     companion object {
         private const val TAG = "BotDispatchTracker"
         private const val MAX_RECENTLY_REMOVED_DISPATCHES = 256
+        private const val MAX_CACHED_CARDS = 200
         private val JSON = Json { ignoreUnknownKeys = true }
     }
 }

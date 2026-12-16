@@ -122,7 +122,7 @@ class MemoryContextRendererTest {
         }
 
         val snapshot = ContextSnapshotData(
-            blocks = listOf(hugeBlock, workBlock, privateWorkBlock, healthBlock),
+            blocks = listOf(workBlock, privateWorkBlock, healthBlock, hugeBlock),
             archivedBlocks = listOf(
                 workBlock.copy(id = "b-arch", slug = "old_marathon", title = "马拉松备赛", status = MemoryBlockStatus.ARCHIVED),
             ),

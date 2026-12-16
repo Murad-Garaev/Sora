@@ -196,6 +196,106 @@ class DevPackageManagerTest {
         assertTrue(notifier.finished.any { !it.second })
     }
 
+    @Test
+    fun extractFailureMessagePrioritizesRootErrorOverStaleLines() {
+        val noisy = """
+            ERROR: https://mirrors.aliyun.com/alpine/v3.24/main/aarch64/APKINDEX.tar.gz: DNS: transient error (try again later)
+            v3.24.4-290-gdcaaa10167b [https://mirrors.aliyun.com/alpine/v3.24/main]
+            v3.24.4-298-geba37ba2a06 [https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/community]
+            0 unavailable, 6 stale; 28737 distinct packages available
+        """.trimIndent()
+
+        val extracted = DevPackageManager.extractFailureMessage(noisy, "fallback")
+
+        assertTrue(extracted.contains("DNS: transient error"))
+        assertTrue(!extracted.contains("28737 distinct packages available"))
+        assertEquals("fallback", DevPackageManager.extractFailureMessage("   \n  ", "fallback"))
+    }
+
+    @Test
+    fun autoSelectsMirrorsAndFailsOverOnApkUpdateError() = runBlocking {
+        val latencies = mapOf(
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/aarch64/APKINDEX.tar.gz" to 20L,
+            "https://mirrors.aliyun.com/alpine/v3.24/main/aarch64/APKINDEX.tar.gz" to 60L,
+        )
+        val selector = DownloadRouteSelector(probe = { latencies[it] })
+        var activeRepo = ""
+        val executor = RecordingExecutor { command ->
+            when {
+                command.contains("/etc/apk/repositories") -> {
+                    activeRepo = command
+                    ShellResult("", 0, false)
+                }
+                command == "apk update" -> {
+                    if (activeRepo.contains("tuna")) {
+                        ShellResult("ERROR: https://mirrors.tuna.tsinghua.edu.cn/alpine: DNS: transient error", 1, false)
+                    } else {
+                        ShellResult("", 0, false)
+                    }
+                }
+                command.contains("apk info") -> ShellResult("curl\n", 0, false)
+                else -> ShellResult("", 0, false)
+            }
+        }
+        val provider = providerFor(mapOf(HostAccess.LOCAL to executor))
+        val manager = managerFor(provider, routeSelector = selector)
+
+        val composed = DevPackageCatalog.composeBundle(DevPackageCatalog.bundleById("base")!!)
+        manager.installBundle(composed)
+        withTimeout(10_000) {
+            manager.state.first { it.operation == null && (it.installed.isNotEmpty() || it.error != null) }
+        }
+
+        assertNull(manager.state.value.error)
+        val repoCommands = executor.commands.filter { it.contains("/etc/apk/repositories") }
+        assertTrue(repoCommands.size >= 2)
+        assertTrue(repoCommands[0].contains("mirrors.tuna.tsinghua.edu.cn"))
+        assertTrue(repoCommands[1].contains("mirrors.aliyun.com"))
+    }
+
+    @Test
+    fun failsOverToNextMirrorWhenApkAddFailsAfterSuccessfulApkUpdate() = runBlocking {
+        val latencies = mapOf(
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/aarch64/APKINDEX.tar.gz" to 20L,
+            "https://mirrors.aliyun.com/alpine/v3.24/main/aarch64/APKINDEX.tar.gz" to 60L,
+        )
+        val selector = DownloadRouteSelector(probe = { latencies[it] })
+        var activeRepo = ""
+        val executor = RecordingExecutor { command ->
+            when {
+                command.contains("/etc/apk/repositories") -> {
+                    activeRepo = command
+                    ShellResult("", 0, false)
+                }
+                command == "apk update" -> ShellResult("", 0, false)
+                command.startsWith("apk add ") -> {
+                    if (activeRepo.contains("tuna")) {
+                        ShellResult("ERROR: fetch https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/main/curl.apk: connection reset", 1, false)
+                    } else {
+                        ShellResult("", 0, false)
+                    }
+                }
+                command.contains("apk info") -> ShellResult("curl\n", 0, false)
+                else -> ShellResult("", 0, false)
+            }
+        }
+        val provider = providerFor(mapOf(HostAccess.LOCAL to executor))
+        val manager = managerFor(provider, routeSelector = selector)
+
+        val composed = DevPackageCatalog.composeBundle(DevPackageCatalog.bundleById("base")!!)
+        manager.installBundle(composed)
+        withTimeout(10_000) {
+            manager.state.first { it.operation == null && (it.installed.isNotEmpty() || it.error != null) }
+        }
+
+        assertNull(manager.state.value.error)
+        val addCommands = executor.commands.filter { it.startsWith("apk add ") }
+        assertEquals(2, addCommands.size)
+        val repoCommands = executor.commands.filter { it.contains("/etc/apk/repositories") }
+        assertTrue(repoCommands[0].contains("tuna"))
+        assertTrue(repoCommands[1].contains("aliyun"))
+    }
+
     private fun providerFor(executors: Map<HostAccess, RecordingExecutor>): FakeHostEnvironmentProvider =
         FakeHostEnvironmentProvider(
             executors.mapValues { (access, executor) -> FakeHostEnvironment(access, executor) },
@@ -205,6 +305,7 @@ class DevPackageManagerTest {
         provider: FakeHostEnvironmentProvider,
         ready: () -> Boolean = { true },
         notifier: RecordingNotifier = RecordingNotifier(),
+        routeSelector: DownloadRouteSelector? = null,
     ): DevPackageManager = DevPackageManager(
         strings = object : DevPackageStrings {
             override fun text(resId: Int, vararg args: Any): String = "string_$resId"
@@ -213,6 +314,7 @@ class DevPackageManagerTest {
         cwd = { "/workspace" },
         ready = ready,
         notifier = notifier,
+        routeSelector = routeSelector,
     )
 }
 

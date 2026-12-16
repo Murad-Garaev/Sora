@@ -268,6 +268,81 @@ class MemoryToolsV3Test {
                 null,
             )
             assertTrue(workerSearch.text().contains("No matching memories"))
+
+            // Description is optional and read-only tools execute in parallel.
+            assertEquals(
+                io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Parallel,
+                personalTools.first { it.name == "memory_search" }.executionMode,
+            )
+            assertEquals(
+                io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Parallel,
+                personalTools.first { it.name == "memory_inspect_entity" }.executionMode,
+            )
+            assertEquals(
+                io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Parallel,
+                personalTools.first { it.name == "memory_read_archive" }.executionMode,
+            )
+            assertEquals(
+                io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Sequential,
+                personalTools.first { it.name == "memory_dispatch" }.executionMode,
+            )
+
+            val noDescInspect = inspectTool.execute(
+                "tc-no-desc-insp",
+                buildJsonObject { put("name", "妈妈") },
+                null,
+                null,
+            )
+            assertTrue(noDescInspect.text().contains("杭州"))
+
+            val noDescArchive = archiveTool.execute(
+                "tc-no-desc-arch",
+                buildJsonObject { put("slug", "trip_2025") },
+                null,
+                null,
+            )
+            assertTrue(noDescArchive.text().contains("岚山漫步"))
+
+            val distinctKinds = listOf(
+                MemoryEventKind.EPISODE,
+                MemoryEventKind.NOTE,
+                MemoryEventKind.FACT,
+                MemoryEventKind.PREFERENCE,
+                MemoryEventKind.BOUNDARY,
+                MemoryEventKind.COMMITMENT,
+                MemoryEventKind.GOAL,
+            )
+            repeat(7) { idx ->
+                val ch = ('a' + idx)
+                val body = buildString(3_200) {
+                    repeat(64) { chunk ->
+                        append(ch).append(('A' + ((idx * 7 + chunk) % 26))).append(chunk).append(' ')
+                        repeat(42) { step -> append(('0' + ((idx + step + chunk) % 10))) }
+                    }
+                }
+                store.saveEvent(
+                    MemoryEventDraft(
+                        eventKind = distinctKinds[idx],
+                        content = "longmemorytoken $body",
+                        domain = MemoryDomains.LIFE,
+                        sensitivity = MemorySensitivity.PRIVATE,
+                        eventTime = nowMs + idx + 1,
+                    ),
+                )
+            }
+            val searchTool = personalTools.first { it.name == "memory_search" }
+            val boundedSearch = searchTool.execute(
+                "tc-bounded-search",
+                buildJsonObject {
+                    put("queries", buildJsonArray { add(JsonPrimitive("longmemorytoken")) })
+                    put("limit", 25)
+                },
+                null,
+                null,
+            )
+            val searchText = boundedSearch.text()
+            assertTrue("Expected truncation footer, got length=${searchText.length}", searchText.contains("KB limit)]"))
+            assertTrue(searchText.length <= 16_200)
         } finally {
             blockedGatewayGate.complete(Unit)
             scope.cancel()

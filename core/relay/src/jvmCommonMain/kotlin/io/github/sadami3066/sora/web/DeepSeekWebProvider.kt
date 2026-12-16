@@ -1,5 +1,7 @@
 package io.github.sadami3066.sora.web
 
+import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
+import io.github.sadami3066.sora.sdk.ai.RunSignal
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -22,14 +24,18 @@ class DeepSeekWebProvider(
 ) : WebProvider {
     private val baseUrl = baseUrl.trimEnd('/')
 
-    override suspend fun search(query: String, maxResults: Int): WebSearchResult {
+    override suspend fun search(query: String, maxResults: Int): WebSearchResult =
+        search(query, maxResults, null)
+
+    override suspend fun search(query: String, maxResults: Int, signal: RunSignal?): WebSearchResult {
+        signal?.throwIfAborted()
         val count = maxResults.coerceIn(1, WEB_SEARCH_MAX_RESULTS)
         val body = buildJsonObject {
             put("query", query)
             put("count", count)
             put("need_content", false)
         }
-        val response = post("$baseUrl/search", body.toString(), "Search")
+        val response = post("$baseUrl/search", body.toString(), "Search", signal)
         val results = response["results"] as? JsonArray ?: return WebSearchResult(emptyList())
         return WebSearchResult(
             items = results.mapNotNull { element ->
@@ -48,16 +54,27 @@ class DeepSeekWebProvider(
         )
     }
 
-    override suspend fun fetch(url: String, maxChars: Int): String {
+    override suspend fun fetch(url: String, maxChars: Int): String =
+        fetch(url, maxChars, null)
+
+    override suspend fun fetch(url: String, maxChars: Int, signal: RunSignal?): String {
+        signal?.throwIfAborted()
         val body = buildJsonObject { put("url", url) }
-        val response = post("$baseUrl/fetch", body.toString(), "Fetch")
+        val response = post("$baseUrl/fetch", body.toString(), "Fetch", signal)
         return response.string("content").orEmpty().take(maxChars.coerceIn(1, WEB_FETCH_MAX_CHARS))
     }
 
-    private suspend fun post(url: String, body: String, label: String): JsonObject = withContext(Dispatchers.IO) {
+    private suspend fun post(
+        url: String,
+        body: String,
+        label: String,
+        signal: RunSignal? = null,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        signal?.throwIfAborted()
         val key = apiKeyProvider()?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException(MISSING_KEY_MESSAGE)
         var connection: HttpURLConnection? = null
+        var unsubscribe: (() -> Unit)? = null
         try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -67,6 +84,8 @@ class DeepSeekWebProvider(
                 setRequestProperty("Authorization", "Bearer $key")
                 setRequestProperty("Content-Type", "application/json")
             }
+            val activeConn = connection
+            unsubscribe = signal?.onAbort { activeConn.disconnect() }
             connection.outputStream.use { stream ->
                 stream.write(body.toByteArray(Charsets.UTF_8))
             }
@@ -75,13 +94,18 @@ class DeepSeekWebProvider(
                 ?.bufferedReader(Charsets.UTF_8)
                 ?.use { it.readText() }
                 .orEmpty()
+            signal?.throwIfAborted()
             if (status !in 200..299) {
                 throw IllegalStateException(errorMessage(label, status, payload))
             }
             parseResponse(label, payload)
         } catch (error: IOException) {
+            if (signal?.isAborted == true) {
+                throw RequestAbortedException(signal.reason ?: "Operation aborted")
+            }
             throw IllegalStateException("${label} failed: ${error.message ?: "network unavailable"}")
         } finally {
+            unsubscribe?.invoke()
             connection?.disconnect()
         }
     }

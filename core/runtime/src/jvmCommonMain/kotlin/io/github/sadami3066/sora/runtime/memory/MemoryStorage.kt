@@ -270,17 +270,14 @@ internal object MemoryStorage {
     }
 
     fun restoreEvent(conn: SQLiteConnection, id: String, nowMs: Long, deviceId: String? = null): Boolean {
-        val existing = findEventById(conn, id, includeDeleted = true) ?: return false
-        if (existing.status == MemoryItemStatus.ACTIVE) {
-            var isDeleted = false
-            conn.prepare("SELECT deleted_at FROM memory_events WHERE id = ? LIMIT 1").use { stmt ->
-                stmt.bindText(1, id)
-                if (stmt.step()) isDeleted = !stmt.isNull(0)
-            }
-            if (!isDeleted) return false
-        }
+        findEventById(conn, id, includeDeleted = true) ?: return false
         conn.prepare(
-            "UPDATE memory_events SET deleted_at = NULL, updated_at = ?, revision = revision + 1, updated_by_device_id = ? WHERE id = ? AND deleted_at IS NOT NULL",
+            """
+            UPDATE memory_events
+            SET deleted_at = NULL, status = 'ACTIVE', updated_at = ?, revision = revision + 1,
+                updated_by_device_id = ?
+            WHERE id = ? AND (deleted_at IS NOT NULL OR status != 'ACTIVE')
+            """.trimIndent(),
         ).use { stmt ->
             stmt.bindLong(1, nowMs)
             stmt.bindNullableText(2, deviceId)
@@ -288,12 +285,11 @@ internal object MemoryStorage {
             stmt.step()
         }
         val restored = conn.prepare("SELECT changes()").use { it.step() && it.getLong(0) > 0L }
+        if (!restored) return false
         refreshEventFts(conn, id)
         invalidateContextCache(conn)
-        if (restored) {
-            MemorySyncStorage.markDirty(conn, MemorySyncKind.EVENT, id, nowMs)
-        }
-        return findEventById(conn, id) != null
+        MemorySyncStorage.markDirty(conn, MemorySyncKind.EVENT, id, nowMs)
+        return true
     }
 
     fun deleteEventsBySession(conn: SQLiteConnection, sessionId: String, nowMs: Long, deviceId: String? = null): Int {
@@ -554,6 +550,20 @@ internal object MemoryStorage {
             conditions += "id IN (SELECT event_id FROM event_entities WHERE entity_id = ?)"
             args += entityId
         }
+        filter.query?.trim()?.takeIf { it.isNotEmpty() }?.let { rawQuery ->
+            val likePattern = "%${rawQuery.lowercase()}%"
+            val matchClause = MemoryTokenizer.toFtsMatchClause(listOf(rawQuery))
+            if (matchClause != null) {
+                conditions += "(id IN (SELECT event_id FROM memory_fts WHERE memory_fts MATCH ?) OR LOWER(content) LIKE ? OR LOWER(COALESCE(summary, '')) LIKE ?)"
+                args += matchClause
+                args += likePattern
+                args += likePattern
+            } else {
+                conditions += "(LOWER(content) LIKE ? OR LOWER(COALESCE(summary, '')) LIKE ?)"
+                args += likePattern
+                args += likePattern
+            }
+        }
 
         val fetchLimit = (limit * 2).coerceIn(50, 800)
         val sql = """
@@ -812,12 +822,7 @@ internal object MemoryStorage {
                 event.importance >= 4
         }
 
-        val expandedEntityNames = entities.take(24).map { it.canonicalName.lowercase() }.toSet()
-        val unexpandedEntityNames = entities
-            .drop(24)
-            .take(40)
-            .map { it.canonicalName }
-            .filterNot { it.lowercase() in expandedEntityNames }
+        val unexpandedEntityNames = emptyList<String>()
 
         val archivedTitles = archivedBlocks.map { it.slug to it.title }
 
@@ -851,6 +856,55 @@ internal object MemoryStorage {
             archivedTitlesAndSlugs = archivedTitles,
             monthlyMilestones = monthlyCounts.entries.take(12).map { it.key to it.value },
         )
+    }
+
+    fun loadFullExportSnapshotData(conn: SQLiteConnection): ContextSnapshotData {
+        val allBlocks = MemoryBlockStorage.listBlocks(conn, includeArchived = true)
+        val activeBlocks = allBlocks.filter { it.status == io.github.sadami3066.sora.runtime.MemoryBlockStatus.ACTIVE }
+        val archivedBlocks = allBlocks.filter { it.status == io.github.sadami3066.sora.runtime.MemoryBlockStatus.ARCHIVED }
+        val entities = MemoryGraphStorage.listEntities(conn, scope = MemoryAccessScope.PERSONAL)
+        val relations = MemoryGraphStorage.listActiveRelations(conn, scope = MemoryAccessScope.PERSONAL)
+        val activeEvents = listAllEventsUnbounded(conn, includeHistory = false, historyOnly = false)
+        val historyEvents = listAllEventsUnbounded(conn, includeHistory = true, historyOnly = true)
+        return ContextSnapshotData(
+            blocks = activeBlocks,
+            archivedBlocks = archivedBlocks,
+            entities = entities,
+            relations = relations,
+            recentEvents = activeEvents,
+            historyEvents = historyEvents,
+            archivedTitlesAndSlugs = archivedBlocks.map { it.slug to it.title },
+        )
+    }
+
+    private fun listAllEventsUnbounded(
+        conn: SQLiteConnection,
+        includeHistory: Boolean,
+        historyOnly: Boolean,
+    ): List<MemoryEvent> {
+        val statusClause = when {
+            historyOnly -> "AND status != 'ACTIVE'"
+            !includeHistory -> "AND status = 'ACTIVE'"
+            else -> ""
+        }
+        val raw = ArrayList<MemoryEvent>()
+        conn.prepare(
+            """
+            SELECT $EVENT_COLUMNS
+            FROM memory_events
+            WHERE deleted_at IS NULL $statusClause
+            ORDER BY pinned DESC, event_time DESC, updated_at DESC
+            """.trimIndent(),
+        ).use { stmt ->
+            while (stmt.step()) {
+                raw += readEventRow(stmt)
+            }
+        }
+        val namesMap = HashMap<String, List<String>>()
+        raw.chunked(200).forEach { chunk ->
+            namesMap.putAll(loadEntityNamesMap(conn, chunk.map { it.id }))
+        }
+        return raw.map { it.copy(entityNames = namesMap[it.id].orEmpty()) }
     }
 
     fun enqueueDispatchJob(

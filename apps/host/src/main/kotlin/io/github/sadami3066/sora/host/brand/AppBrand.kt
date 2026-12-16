@@ -26,6 +26,6 @@ object AppBrand {
         AppBrand::class.java.classLoader
             ?.getResourceAsStream("sora-build.properties")
             ?.use { props.load(it) }
-        props.getProperty("version")?.takeIf { it.isNotBlank() } ?: "0.1.3"
+        props.getProperty("version")?.takeIf { it.isNotBlank() } ?: "0.1.4"
     }
 }

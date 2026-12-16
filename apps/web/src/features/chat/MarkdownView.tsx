@@ -40,6 +40,7 @@ import { useSessionStore } from "../../stores/sessionStore";
 import { useWorkbenchStore } from "../../stores/workbenchStore";
 import { ContextMenu, ContextMenuItem } from "../../ui";
 import { BrandIcon } from "../shared/BrandAssets";
+import { useScopedSelection } from "./useScopedSelection";
 import {
   splitMarkdownBlockSpans,
   splitTextByFadeUnit,
@@ -123,6 +124,7 @@ const CodeBlock = memo(function CodeBlock({
   });
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const { captureSelection, handleMenuOpenChange, resolveCopyText } = useScopedSelection(rootRef);
 
   useEffect(() => {
     return () => {
@@ -186,9 +188,11 @@ const CodeBlock = memo(function CodeBlock({
 
   return (
     <ContextMenu
+      onOpenChange={handleMenuOpenChange}
       trigger={
         <div
           ref={rootRef}
+          onContextMenuCapture={captureSelection}
           className="my-3 overflow-hidden rounded-[12px]"
           style={{
             background: "var(--pi-code-bg)",
@@ -286,7 +290,8 @@ const CodeBlock = memo(function CodeBlock({
         icon={<BrandIcon name="action/copy" size={14} />}
         label={t("chat.copy")}
         onSelect={() => {
-          void navigator.clipboard?.writeText(code);
+          const textToCopy = resolveCopyText(code) ?? code;
+          void navigator.clipboard?.writeText(textToCopy);
           setCopied(true);
           if (timerRef.current !== null) clearTimeout(timerRef.current);
           timerRef.current = setTimeout(() => setCopied(false), 1200);

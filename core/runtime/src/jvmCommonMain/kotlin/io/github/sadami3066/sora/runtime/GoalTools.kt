@@ -214,7 +214,7 @@ private suspend fun changeGoal(
                     isError = true,
                 )
             }
-            service.completeChecked(sessionId, goalId, revision)
+            service.completeChecked(sessionId, goalId, revision, args.stringOrNull("summary"))
         }
 
         "blocked" -> {
@@ -267,6 +267,7 @@ private fun goalViewJson(view: GoalView?, warning: String? = null): JsonObject =
             } else {
                 put("blockedReason", view.goal.blockedReason)
             }
+            view.goal.completionSummary?.takeIf { it.isNotBlank() }?.let { put("completionSummary", it) }
             put("createdAt", view.goal.createdAt)
             put("updatedAt", view.goal.updatedAt)
         })

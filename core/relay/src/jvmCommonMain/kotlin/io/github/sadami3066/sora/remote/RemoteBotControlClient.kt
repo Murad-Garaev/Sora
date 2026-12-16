@@ -462,8 +462,6 @@ class RemoteBotControlClient(
             } else {
                 io.github.sadami3066.sora.runtime.BaseToolPlatform.DESKTOP
             },
-            hasSystemShell = false,
-            includeUnavailableSystemShell = false,
         )
         val skillItems = (availableObj["skillItems"] as? JsonArray).orEmpty().mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null

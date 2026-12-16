@@ -113,7 +113,7 @@ class MemoryAgentRunnerTest {
                 override suspend fun step(tier: MemoryModelTier, context: Context): MemoryAgentStepResult {
                     assertEquals(MemoryModelTier.HOT, tier)
                     recordedContexts += context
-                    assertEquals(10, context.tools?.size ?: 0)
+                    assertEquals(6, context.tools?.size ?: 0)
                     stepCount++
                     return when (stepCount) {
                         1 -> successMessage(
@@ -466,29 +466,7 @@ class MemoryAgentRunnerTest {
                                 },
                             ),
                         )
-                        3 -> successMessage(
-                            ToolCall(
-                                id = "s3",
-                                name = "merge_entities",
-                                arguments = buildJsonObject {
-                                    put("keep_id", dup1.id)
-                                    put("merge_ids", buildJsonArray { add(JsonPrimitive(dup2.id)) })
-                                    put("merged_summary", "橘猫豆包")
-                                },
-                            ),
-                        )
-                        else -> MemoryAgentStepResult.Success(
-                            modelRef = "fake/memory",
-                            message = SdkAssistantMessage(
-                                content = mutableListOf(TextContent("Done")),
-                                api = "fake",
-                                provider = "fake",
-                                model = "fake-memory",
-                                usage = Usage.empty(),
-                                stopReason = StopReason.Stop,
-                                timestamp = nowMs,
-                            ),
-                        )
+                        else -> error("HOT should early-stop cleanly after commit without extra steps (step=$hotSteps)")
                     }
                 }
             }
@@ -509,9 +487,9 @@ class MemoryAgentRunnerTest {
             )
             val hotOutcome = runner.runHotJob(hotJob) as MemoryAgentOutcome.Done
             assertEquals("DONE", hotOutcome.summary.status)
-            assertEquals(4, hotOutcome.summary.stepsUsed)
-            assertEquals(1, hotOutcome.summary.entitiesMerged)
-            assertEquals(10, capturedToolsCount)
+            assertEquals(2, hotOutcome.summary.stepsUsed)
+            assertEquals(0, hotOutcome.summary.entitiesMerged)
+            assertEquals(6, capturedToolsCount)
             assertEquals(hotOutcome.summary.id, capturedSessionId)
             assertTrue(capturedSystemPrompt.contains("## User Guidance"))
             assertTrue(capturedSystemPrompt.contains("始终使用简洁中文条目记录饮食偏好"))

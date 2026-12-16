@@ -17,7 +17,16 @@ internal object MemoryAgentToolsSchema {
     private val EPISTEMIC_TIERS = listOf("USER_EXPLICIT", "OBSERVED", "INFERRED")
     private val CONTRACT_STATUSES = listOf("RESOLVED", "EXPIRED", "ARCHIVED")
 
-    fun allTools(): List<Tool> = listOf(
+    fun hotTools(): List<Tool> = listOf(
+        readBlockTool,
+        searchLedgerTool,
+        inspectEntityTool,
+        listRecentEventsTool,
+        commitTool,
+        noopTool,
+    )
+
+    fun coldTools(): List<Tool> = listOf(
         readBlockTool,
         searchLedgerTool,
         inspectEntityTool,
@@ -29,6 +38,8 @@ internal object MemoryAgentToolsSchema {
         archiveBlockTool,
         archiveEventsTool,
     )
+
+    fun allTools(): List<Tool> = coldTools()
 
     private fun strProp(desc: String, enumValues: List<String>? = null): JsonObject = buildJsonObject {
         put("type", "string")
@@ -104,7 +115,7 @@ internal object MemoryAgentToolsSchema {
         parameters = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
-                put("slug", strProp("Profile block slug, e.g. self_profile, relationships, active_threads."))
+                put("slug", strProp("Profile block slug, e.g. self_profile, communication_style, work_study."))
             })
             put("required", buildJsonArray { add(JsonPrimitive("slug")) })
         },
@@ -187,7 +198,19 @@ internal object MemoryAgentToolsSchema {
                     buildJsonObject {
                         put("type", "array")
                         put("description", "Record new bi-temporal events or durable personal facts.")
-                        put("items", eventDraftObjectSchema)
+                        put(
+                            "items",
+                            buildJsonObject {
+                                put("type", "object")
+                                put("properties", buildJsonObject {
+                                    eventDraftObjectSchema["properties"]?.let { props ->
+                                        (props as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+                                    }
+                                    put("summary_note", strProp("Optional plain-language audit summary for this event."))
+                                })
+                                put("required", buildJsonArray { add(JsonPrimitive("kind")); add(JsonPrimitive("content")) })
+                            },
+                        )
                     },
                 )
                 put(
@@ -239,6 +262,7 @@ internal object MemoryAgentToolsSchema {
                                 put("summary", strProp("Short profile summary."))
                                 put("domain", strProp("Domain."))
                                 put("sensitivity", strProp("Sensitivity", SENSITIVITIES))
+                                put("summary_note", strProp("Optional plain-language audit summary for this entity update."))
                             })
                             put("required", buildJsonArray { add(JsonPrimitive("name")) })
                         })
@@ -255,9 +279,13 @@ internal object MemoryAgentToolsSchema {
                                 put("relation_type", strProp("Relation predicate such as ${MemoryRelationTypes.FAMILY_OF}, lives_in, works_at, prefers, allergic_to."))
                                 put("to_name", strProp("Object entity name."))
                                 put("label", strProp("Optional natural-language note."))
+                                put("attributes", strMapProp("Optional structured key-value attributes on this relation."))
+                                put("valid_from_date", strProp("Optional start date yyyy-MM-dd."))
+                                put("valid_until_date", strProp("Optional expiry date yyyy-MM-dd."))
                                 put("domain", strProp("Domain."))
                                 put("sensitivity", strProp("Sensitivity", SENSITIVITIES))
                                 put("epistemic_tier", strProp("Certainty", EPISTEMIC_TIERS))
+                                put("summary_note", strProp("Optional plain-language audit summary for this relation."))
                             })
                             put("required", buildJsonArray {
                                 add(JsonPrimitive("from_name"))
@@ -278,6 +306,7 @@ internal object MemoryAgentToolsSchema {
                                 put("relation_id", strProp("Exact relation ID from inspect_entity."))
                                 put("reason", strProp("Why the relation changed."))
                                 put("acting_tier", strProp("Certainty", EPISTEMIC_TIERS))
+                                put("summary_note", strProp("Optional plain-language audit summary for invalidating this relation."))
                             })
                             put("required", buildJsonArray { add(JsonPrimitive("relation_id")) })
                         })

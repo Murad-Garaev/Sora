@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora.screen
 
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
+import io.github.sadami3066.sora.sdk.agent.ToolExecutionMode
 import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
 import io.github.sadami3066.sora.sdk.ai.TextContent
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
@@ -87,6 +88,7 @@ fun screenTools(
                 put("default", "virtual")
             })))),
             promptGuidelines = screenGuidelines(virtualTool.name),
+            executionMode = virtualTool.executionMode,
             execute = { id, args, signal, update ->
                 signal?.throwIfAborted()
                 screenTool(JsonObject(emptyMap())) {
@@ -539,6 +541,7 @@ private fun statusTool(controller: ScreenController): CodingTool = CodingTool(
     description = "Check screen state, recovery status and available operations. Main screen nodes, Unicode field input and screenshots require accessibility; virtual coordinate gestures and screenshots use its own connection.",
     parameters = statusParameters,
     label = "screen_status",
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         screenTool(args) { textResult(statusJson(controller.status()).toString()) }
@@ -550,6 +553,7 @@ private fun observeTool(controller: ScreenController, tracker: ScreenDiffTracker
     description = "Read the selected screen as nodes or incremental diffs (diffs omit unchanged nodes; reuse earlier refs or set full=true). Filters combine with AND; refs survive normal operations until restart.",
     parameters = observeParameters,
     label = "screen_observe",
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         screenTool(args) {
@@ -762,6 +766,7 @@ private fun waitTool(controller: ScreenController): CodingTool = CodingTool(
                             put("hint", "Wait timed out: the expected change did not appear; use screen_observe to check the current state before deciding the next step")
                         }
                     }.toString(),
+                    isError = !outcome.matched,
                 )
             }
         }
@@ -773,6 +778,7 @@ private fun listAppsTool(controller: ScreenController): CodingTool = CodingTool(
     description = "List installed apps that can be opened. Does not require a running virtual screen.",
     parameters = listAppsParameters,
     label = "screen_list_apps",
+    executionMode = ToolExecutionMode.Parallel,
     execute = { _, args, signal, _ ->
         signal?.throwIfAborted()
         screenTool(args) {

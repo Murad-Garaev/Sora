@@ -4,6 +4,7 @@ import io.github.sadami3066.sora.runtime.host.ShellToolProfile
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
 import io.github.sadami3066.sora.sdk.ai.JsonValue
 import io.github.sadami3066.sora.sdk.ai.RequestAbortedException
+import io.github.sadami3066.sora.sdk.ai.RunSignal
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
 import io.github.sadami3066.sora.sdk.coding.tools.ShellExecutor
 import io.github.sadami3066.sora.sdk.coding.tools.Truncated
@@ -11,6 +12,7 @@ import io.github.sadami3066.sora.sdk.coding.tools.formatSize
 import io.github.sadami3066.sora.sdk.coding.tools.textResult
 import io.github.sadami3066.sora.sdk.coding.tools.truncateTail
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -23,21 +25,24 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okio.FileSystem
+import okio.Path.Companion.toPath
 
 private const val BASH_MAX_LINES = 2000
 private const val BASH_MAX_BYTES = 51200
+private const val BASH_DEFAULT_TIMEOUT_SECONDS = 60L
 private const val BASH_MAX_TIMEOUT_SECONDS = 600
 
 private fun bashParameters(includeBackground: Boolean): JsonObject = buildJsonObject {
     put("type", "object")
     putJsonObject("properties") {
-        putJsonObject("command") {
-            put("type", "string")
-            put("description", "Shell command to execute")
-        }
         putJsonObject("description") {
             put("type", "string")
-            put("description", "Short plain-language description of what this command does for UI display")
+            put("description", "Short plain-language description of what this command does for UI display (e.g. 'Run unit tests', 'List disk usage')")
+        }
+        putJsonObject("command") {
+            put("type", "string")
+            put("description", "Shell command to execute (e.g. 'git status --short')")
         }
         putJsonObject("workdir") {
             put("type", "string")
@@ -54,6 +59,10 @@ private fun bashParameters(includeBackground: Boolean): JsonObject = buildJsonOb
                 put("type", "boolean")
                 put("description", "When true, start the command asynchronously as a background job and return its jobId immediately; inspect or stop it with the job tool")
             }
+            putJsonObject("promoteOnTimeout") {
+                put("type", "boolean")
+                put("description", "When true (default), promote a foreground command that exceeds timeout into a background job instead of killing it")
+            }
             putJsonObject("label") {
                 put("type", "string")
                 put("description", "Optional short label shown in the background jobs list (defaults to description)")
@@ -61,8 +70,8 @@ private fun bashParameters(includeBackground: Boolean): JsonObject = buildJsonOb
         }
     }
     put("required", buildJsonArray {
-        add(JsonPrimitive("command"))
         add(JsonPrimitive("description"))
+        add(JsonPrimitive("command"))
     })
 }
 
@@ -74,12 +83,8 @@ private const val BACKGROUND_BASH_DESCRIPTION_SUFFIX =
 
 private val DEFAULT_BASH_GUIDELINES = listOf(
     "Check the [exit: N] marker on every bash result; investigate failures before moving on.",
-    "bash runs the session Linux shell; read the system prompt environment section for its current mode and path layout.",
     "Always provide a short plain-language description argument when running bash so the user sees what is happening.",
 )
-
-private const val BACKGROUND_BASH_GUIDELINE =
-    "Use run_in_background=true on bash for commands that may exceed 60s or run continuously (dev servers, long builds/tests), then use job(action=output|kill) to manage them."
 
 internal fun soraBashTool(
     shellExecutor: ShellExecutor,
@@ -88,6 +93,8 @@ internal fun soraBashTool(
     shellExecutorForCwd: ((String) -> ShellExecutor)? = null,
     backgroundStarter: ((command: String, label: String, workdir: String?) -> JobStart)? = null,
     isBackgroundEnabled: () -> Boolean = { backgroundStarter != null },
+    fs: FileSystem = FileSystem.SYSTEM,
+    foregroundOrPromote: (suspend (command: String, label: String, workdir: String?, timeoutMs: Long, signal: RunSignal?) -> ForegroundOrPromotedResult)? = null,
 ): CodingTool {
     val exposeBackground = backgroundStarter != null && isBackgroundEnabled()
     val baseDescription = profile?.toolDescription ?: DEFAULT_BASH_DESCRIPTION
@@ -97,7 +104,7 @@ internal fun soraBashTool(
         baseDescription
     }
     val baseGuidelines = profile?.guidelines ?: DEFAULT_BASH_GUIDELINES
-    val fullGuidelines = if (exposeBackground) baseGuidelines + BACKGROUND_BASH_GUIDELINE else baseGuidelines
+    val fullGuidelines = baseGuidelines
 
     return CodingTool(
         name = "bash",
@@ -110,7 +117,7 @@ internal fun soraBashTool(
             val command = args.requiredString("command")
             val description = args.requiredNonBlankString("description")
             val rawWorkdir = args.optionalString("workdir")
-            val resolvedWorkdir = resolveWorkdir(rawWorkdir, defaultCwd)
+            val resolvedWorkdir = resolveWorkdir(rawWorkdir, defaultCwd, fs)
             val runInBackground = args.optionalBoolean("run_in_background") == true
             val label = args.optionalString("label") ?: description
             signal?.throwIfAborted()
@@ -142,13 +149,45 @@ internal fun soraBashTool(
             }
 
             val timeoutSeconds = args.timeoutSeconds()
+            val promoteOnTimeout = args.optionalBoolean("promoteOnTimeout") != false
+            if (exposeBackground && promoteOnTimeout && foregroundOrPromote != null) {
+                val effectiveTimeoutSec = timeoutSeconds ?: BASH_DEFAULT_TIMEOUT_SECONDS
+                val promoted = foregroundOrPromote(
+                    command,
+                    label,
+                    resolvedWorkdir ?: defaultCwd,
+                    effectiveTimeoutSec * 1000L,
+                    signal,
+                )
+                if (promoted.startError == null) {
+                    return@CodingTool if (promoted.promoted && promoted.jobId != null) {
+                        formatPromotedBashResult(promoted, effectiveTimeoutSec)
+                    } else {
+                        formatBashResult(
+                            CommandResult(
+                                output = promoted.output,
+                                exitCode = promoted.exitCode,
+                                timedOut = promoted.timedOut,
+                                truncated = promoted.truncated,
+                                fullOutputPath = promoted.logPath,
+                            ),
+                            canBackground = true,
+                        )
+                    }
+                }
+            }
+
             val effectiveExecutor = when {
                 resolvedWorkdir == null -> shellExecutor
                 shellExecutorForCwd != null -> shellExecutorForCwd(resolvedWorkdir)
                 else -> shellExecutor
             }
             val effectiveCommand = if (resolvedWorkdir != null && shellExecutorForCwd == null) {
-                "cd ${shellQuotePosix(resolvedWorkdir)} && $command"
+                if (isWindowsOs()) {
+                    "cd /d ${shellQuoteWindowsCmd(resolvedWorkdir)} && $command"
+                } else {
+                    "cd ${shellQuotePosix(resolvedWorkdir)} && $command"
+                }
             } else {
                 command
             }
@@ -177,26 +216,60 @@ internal fun soraBashTool(
     )
 }
 
-private fun resolveWorkdir(raw: String?, defaultCwd: String?): String? {
+private fun resolveWorkdir(raw: String?, defaultCwd: String?, fs: FileSystem): String? {
     val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val candidate = File(clean)
+    val rawPath = clean.toPath(normalize = true)
+    val isExplicitAbsolute = rawPath.isAbsolute || clean.startsWith("/") || clean.startsWith("\\") ||
+        (clean.length >= 2 && clean[0].isLetter() && clean[1] == ':')
     val resolved = when {
-        candidate.isAbsolute -> candidate
-        !defaultCwd.isNullOrBlank() -> File(defaultCwd, clean)
-        else -> candidate
+        isExplicitAbsolute -> rawPath
+        !defaultCwd.isNullOrBlank() -> defaultCwd.toPath(normalize = true).resolve(rawPath, normalize = true)
+        else -> rawPath
     }
-    val normalized = runCatching { resolved.canonicalFile }.getOrDefault(resolved.absoluteFile)
-    if (!normalized.exists()) {
-        throw IllegalArgumentException("workdir does not exist: ${normalized.path}")
+    val meta = runCatching { fs.metadataOrNull(resolved) }.getOrNull()
+        ?: throw IllegalArgumentException("workdir does not exist: $resolved")
+    val effectiveMeta = if (meta.symlinkTarget != null) {
+        val canonical = runCatching { fs.canonicalize(resolved) }.getOrNull()
+        if (canonical != null) runCatching { fs.metadataOrNull(canonical) }.getOrNull() ?: meta else meta
+    } else {
+        meta
     }
-    if (!normalized.isDirectory) {
-        throw IllegalArgumentException("workdir is not a directory: ${normalized.path}")
+    if (!effectiveMeta.isDirectory) {
+        throw IllegalArgumentException("workdir is not a directory: $resolved")
     }
-    return normalized.path
+    if (fs === FileSystem.SYSTEM) {
+        val canonical = runCatching { File(resolved.toString()).canonicalFile.path }.getOrNull()
+        if (canonical != null) return canonical
+    }
+    return resolved.toString()
 }
+
+private fun isWindowsOs(): Boolean =
+    System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("win")
+
+private fun shellQuoteWindowsCmd(value: String): String =
+    "\"" + value.replace("\"", "\\\"") + "\""
 
 private fun shellQuotePosix(value: String): String =
     "'" + value.replace("'", "'\"'\"'") + "'"
+
+private fun formatPromotedBashResult(result: ForegroundOrPromotedResult, timeoutSeconds: Long): AgentToolResult {
+    val truncation = truncateTail(result.output, maxLines = BASH_MAX_LINES, maxBytes = BASH_MAX_BYTES)
+    val body = truncation.text.ifEmpty { "(no output yet)" }
+    val notices = mutableListOf(
+        "Command still running after ${timeoutSeconds}s timeout; promoted to background job ${result.jobId}. " +
+            "Use job(action=output, jobId=\"${result.jobId}\", wait=true, waitForExit=true) to wait for completion, or job(action=kill, jobId=\"${result.jobId}\") to stop it.",
+    )
+    if (result.logPath != null) notices += "Full log: ${result.logPath}"
+    val text = body + "\n\n[" + notices.joinToString(". ") + "]"
+    val details = buildJsonObject {
+        result.jobId?.let { put("jobId", it) }
+        put("promoted", true)
+        put("background", true)
+        result.logPath?.let { put("logPath", it) }
+    }
+    return textResult(text, details, isError = false)
+}
 
 private fun formatBashResult(result: CommandResult, canBackground: Boolean): AgentToolResult {
     val truncation = truncateTail(result.output, maxLines = BASH_MAX_LINES, maxBytes = BASH_MAX_BYTES)

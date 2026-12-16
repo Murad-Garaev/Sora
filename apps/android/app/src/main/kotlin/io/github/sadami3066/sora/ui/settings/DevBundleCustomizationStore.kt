@@ -39,8 +39,16 @@ internal fun decodeCustomization(text: String?): DevBundleCustomization {
     val overlays = root["overlays"].asIdMap().mapValues { (_, ids) ->
         ids.distinct().filter { DevPackageCatalog.bundleById(it) != null }
     }.filterValues { it.isNotEmpty() }
-    val mirrors = root["mirrors"].asStringList().distinct().filter { ApkMirrors.byId(it) != null }
-    return DevBundleCustomization(extras = extras, overlays = overlays, mirrors = mirrors)
+    val storedMirrorId = root["mirrorId"]?.let { el ->
+        runCatching { el.jsonPrimitive }.getOrNull()?.takeIf { it.isString }?.content
+    }
+    val mirrorId = if (storedMirrorId != null && ApkMirrors.isValidSelection(storedMirrorId)) {
+        storedMirrorId
+    } else {
+        val legacyMirrors = root["mirrors"].asStringList().distinct().filter { ApkMirrors.byId(it) != null }
+        if (legacyMirrors.size == 1) legacyMirrors.first() else ApkMirrors.AUTO_ID
+    }
+    return DevBundleCustomization(extras = extras, overlays = overlays, mirrorId = mirrorId)
 }
 
 internal fun encodeCustomization(customization: DevBundleCustomization): String = buildJsonObject {
@@ -60,7 +68,10 @@ internal fun encodeCustomization(customization: DevBundleCustomization): String 
             }
         },
     )
-    put("mirrors", buildJsonArray { customization.mirrors.forEach { add(JsonPrimitive(it)) } })
+    val effectiveMirror = customization.effectiveMirrorId()
+    if (effectiveMirror != ApkMirrors.AUTO_ID) {
+        put("mirrorId", JsonPrimitive(effectiveMirror))
+    }
 }.toString()
 
 private fun JsonElement?.asIdMap(): Map<String, List<String>> {

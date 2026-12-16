@@ -1304,4 +1304,68 @@ class LocalControlServerApiTest {
             assertEquals("opencode-go", modelObj!!["providerId"]!!.jsonPrimitive.content)
         }
     }
+
+    @Test
+    fun memoryV6DefaultsSuperCardLookupAndForceTakeoverRoutesWorkCleanly() = runBlocking {
+        val port = server.start()
+
+        // 1. Memory v6 snapshot includes communication_style and excludes retired empty builtins
+        http.newCall(authReq(port, "/api/v1/memory/snapshot").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            val slugs = obj["blocks"]!!.jsonArray.map { it.jsonObject["slug"]!!.jsonPrimitive.content }.toSet()
+            assertTrue("communication_style" in slugs)
+            assertTrue("self_profile" in slugs)
+            assertFalse("relationships" in slugs)
+            assertFalse("active_threads" in slugs)
+        }
+
+        // 2. Unknown card returns 404; seeded card from snapshot returns 200 with payload
+        http.newCall(authReq(port, "/api/v1/super/cards/card-missing").get().build()).execute().use { resp ->
+            assertEquals(404, resp.code)
+        }
+        val seededCard = io.github.sadami3066.sora.runtime.DispatchedCardRef(
+            cardId = "card-host-1",
+            botRef = "bot:local:home",
+            toolName = "weather",
+            title = "Shanghai Weather",
+            argsJson = """{"city":"Shanghai"}""",
+            outputText = "Sunny 24C",
+            detailsJson = """{"sora.card":{"customType":"weather.card","title":"Shanghai","payload":{"temp":24}}}""",
+            payloadJson = """{"customType":"weather.card","title":"Shanghai","payload":{"temp":24}}""",
+            createdAt = 1_760_000_000_000L,
+        )
+        controller.superOrchestrator.localOrchestrator.importHostSnapshot(
+            snapshot = io.github.sadami3066.sora.runtime.SuperHostSnapshotData(
+                schemaVersion = 1,
+                exportedAt = 1_760_000_000_000L,
+                sourceDeviceId = "dev-old",
+                sourceDeviceName = "Old",
+                epoch = 1L,
+                router = io.github.sadami3066.sora.runtime.SuperRouterExport(),
+                cards = listOf(seededCard),
+            ),
+            selfDeviceId = controller.currentSelfDeviceId(),
+            archiveExistingLocal = false,
+        )
+        http.newCall(authReq(port, "/api/v1/super/cards/card-host-1").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val cardObj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("card-host-1", cardObj["cardId"]!!.jsonPrimitive.content)
+            assertEquals("weather", cardObj["toolName"]!!.jsonPrimitive.content)
+            assertTrue(cardObj["payload"]?.jsonObject?.get("customType")?.jsonPrimitive?.content == "weather.card")
+        }
+
+        // 3. Force-takeover endpoint returns 200 with host status & candidates
+        http.newCall(
+            authReq(port, "/api/v1/super/host/force-takeover")
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertTrue("status" in obj)
+            assertTrue("candidates" in obj)
+        }
+    }
 }

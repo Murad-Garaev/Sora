@@ -43,10 +43,9 @@ class MemoryDatabaseV3Test {
             assertEquals(
                 setOf(
                     "self_profile",
-                    "relationships",
+                    "communication_style",
                     "preferences_boundaries",
                     "life_rhythm_health",
-                    "active_threads",
                     "work_study",
                 ),
                 slugs,
@@ -99,189 +98,177 @@ class MemoryDatabaseV3Test {
             )
             assertEquals("coffee_log", custom1.slug)
             assertEquals("coffee_log_2", custom2.slug)
-            assertEquals(8, store.listBlocks().size)
+            assertEquals(7, store.listBlocks().size)
         } finally {
             store.close()
         }
     }
 
     @Test
-    fun migratesLegacyV2DatabaseWithBackupsPreservesPinnedManualEntitiesAndPauseWindows() = runBlocking {
+    fun migratesV5DatabaseToV6DeletesEmptyRetiredBuiltinsPromotesPopulatedCreatesBackupAndDoesNotQuarantineOnError() = runBlocking {
         rootDir.mkdirs()
         val dbFile = File(rootDir, MemoryDatabase.DB_FILE_NAME)
         val driver = BundledSQLiteDriver()
-        val v2Conn = driver.open(dbFile.absolutePath)
+        val v5Conn = driver.open(dbFile.absolutePath)
         try {
-            v2Conn.execSQL(
+            // Seed v5 schema + retired builtin_relationships (empty, unpinned) & builtin_active_threads (populated + pinned)
+            v5Conn.execSQL(
                 """
-                CREATE TABLE memories (
+                CREATE TABLE memory_blocks (
                     id TEXT PRIMARY KEY,
-                    kind TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    summary TEXT,
-                    tags_json TEXT NOT NULL DEFAULT '[]',
-                    confidence TEXT NOT NULL DEFAULT 'CONFIRMED',
-                    importance INTEGER NOT NULL DEFAULT 3,
+                    slug TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    purpose TEXT NOT NULL,
+                    schema_hint TEXT,
+                    content TEXT NOT NULL DEFAULT '',
+                    domain TEXT NOT NULL,
+                    sensitivity TEXT NOT NULL DEFAULT 'NORMAL',
+                    injection_mode TEXT NOT NULL DEFAULT 'ALWAYS',
+                    max_chars INTEGER NOT NULL DEFAULT 2000,
+                    owner TEXT NOT NULL DEFAULT 'BUILTIN',
                     pinned INTEGER NOT NULL DEFAULT 0,
-                    valid_from INTEGER NOT NULL,
-                    valid_until INTEGER,
                     status TEXT NOT NULL DEFAULT 'ACTIVE',
-                    superseded_by TEXT,
-                    source_kind TEXT NOT NULL DEFAULT 'CHAT_AUTO',
-                    source_session_id TEXT,
-                    source_entry_id TEXT,
-                    source_quote TEXT,
-                    access_count INTEGER NOT NULL DEFAULT 0,
-                    last_accessed_at INTEGER,
+                    sort_order INTEGER NOT NULL DEFAULT 100,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
                     deleted_at INTEGER,
-                    revision INTEGER NOT NULL DEFAULT 1
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    updated_by_device_id TEXT
                 )
                 """.trimIndent(),
             )
-            v2Conn.execSQL(
+            v5Conn.execSQL(
                 """
-                CREATE TABLE entities (
-                    id TEXT PRIMARY KEY,
-                    canonical_name TEXT NOT NULL,
-                    entity_type TEXT NOT NULL,
-                    aliases_json TEXT NOT NULL DEFAULT '[]',
-                    summary TEXT,
+                CREATE TABLE memory_sync_ops (
+                    target_kind TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    op_id TEXT NOT NULL,
                     updated_at INTEGER NOT NULL,
-                    deleted_at INTEGER,
-                    revision INTEGER NOT NULL DEFAULT 1
+                    PRIMARY KEY (target_kind, target_id)
                 )
                 """.trimIndent(),
             )
-            v2Conn.execSQL(
+            v5Conn.execSQL(
                 """
-                CREATE TABLE memory_entities (
-                    memory_id TEXT NOT NULL,
-                    entity_id TEXT NOT NULL,
-                    PRIMARY KEY (memory_id, entity_id)
+                INSERT INTO memory_blocks(
+                    id, slug, title, purpose, schema_hint, content, domain, sensitivity,
+                    injection_mode, max_chars, owner, pinned, status, sort_order,
+                    created_at, updated_at, deleted_at, revision, updated_by_device_id
+                ) VALUES (
+                    'builtin_self_profile', 'self_profile', '关于我与人生阶段', '个人背景', NULL, '常住上海',
+                    'PERSONAL', 'NORMAL', 'ALWAYS', 2000, 'BUILTIN', 0, 'ACTIVE', 10,
+                    1759990000000, 1759990000000, NULL, 1, NULL
                 )
                 """.trimIndent(),
             )
-            v2Conn.execSQL("CREATE TABLE memories_fts (memory_id UNINDEXED, content_tokens)")
-            v2Conn.execSQL("CREATE TABLE pending_ingestions (session_id TEXT PRIMARY KEY)")
-            v2Conn.execSQL("CREATE TABLE dream_runs (id TEXT PRIMARY KEY)")
-            v2Conn.execSQL("CREATE TABLE core_snapshot (id TEXT PRIMARY KEY)")
-            v2Conn.execSQL("CREATE TABLE sync_ops (op_id TEXT PRIMARY KEY)")
-            v2Conn.execSQL("CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-
-            v2Conn.execSQL(
+            v5Conn.execSQL(
                 """
-                INSERT INTO sync_state(key, value) VALUES(
-                    'pause_windows',
-                    '[{"start_ms":1759990000000,"end_ms":1759995000000}]'
+                INSERT INTO memory_blocks(
+                    id, slug, title, purpose, schema_hint, content, domain, sensitivity,
+                    injection_mode, max_chars, owner, pinned, status, sort_order,
+                    created_at, updated_at, deleted_at, revision, updated_by_device_id
+                ) VALUES (
+                    'builtin_relationships', 'relationships', '重要关系圈', '关系', NULL, '',
+                    'RELATIONSHIPS', 'NORMAL', 'ALWAYS', 2000, 'BUILTIN', 0, 'ACTIVE', 20,
+                    1759990000000, 1759990000000, NULL, 1, NULL
                 )
                 """.trimIndent(),
             )
-            v2Conn.execSQL(
+            v5Conn.execSQL(
                 """
-                INSERT INTO entities(id, canonical_name, entity_type, aliases_json, summary, updated_at, deleted_at, revision)
-                VALUES('ent-mom', '母亲', 'PERSON', '["妈妈"]', '住在杭州', 1759996000000, NULL, 2)
-                """.trimIndent(),
-            )
-            v2Conn.execSQL(
-                """
-                INSERT INTO memories(
-                    id, kind, content, summary, tags_json, confidence, importance, pinned,
-                    valid_from, valid_until, status, superseded_by, source_kind,
-                    source_session_id, source_entry_id, source_quote, access_count, last_accessed_at,
-                    created_at, updated_at, deleted_at, revision
-                ) VALUES(
-                    'mem-pinned', 'IDENTITY', '对花生严重过敏', NULL, '["健康"]', 'CONFIRMED', 5, 1,
-                    1759991000000, NULL, 'ACTIVE', NULL, 'CHAT_EXPLICIT',
-                    's-1', NULL, NULL, 2, 1759992000000,
-                    1759991000000, 1759991000000, NULL, 1
+                INSERT INTO memory_blocks(
+                    id, slug, title, purpose, schema_hint, content, domain, sensitivity,
+                    injection_mode, max_chars, owner, pinned, status, sort_order,
+                    created_at, updated_at, deleted_at, revision, updated_by_device_id
+                ) VALUES (
+                    'builtin_active_threads', 'active_threads', '当前在办与长期目标', '目标', NULL, '今年完成全马',
+                    'PERSONAL', 'NORMAL', 'ALWAYS', 2000, 'BUILTIN', 1, 'ACTIVE', 50,
+                    1759990000000, 1759991000000, NULL, 2, 'dev-old'
                 )
                 """.trimIndent(),
             )
-            v2Conn.execSQL(
+            v5Conn.execSQL(
                 """
-                INSERT INTO memories(
-                    id, kind, content, summary, tags_json, confidence, importance, pinned,
-                    valid_from, valid_until, status, superseded_by, source_kind,
-                    source_session_id, source_entry_id, source_quote, access_count, last_accessed_at,
-                    created_at, updated_at, deleted_at, revision
-                ) VALUES(
-                    'mem-manual', 'PREFERENCE', '妈妈喜欢低糖清淡饮食', NULL, '["家人"]', 'CONFIRMED', 4, 0,
-                    1759992000000, NULL, 'ACTIVE', NULL, 'USER_MANUAL',
-                    NULL, NULL, NULL, 0, NULL,
-                    1759992000000, 1759992000000, NULL, 1
-                )
+                INSERT INTO memory_sync_ops(target_kind, target_id, op_id, updated_at)
+                VALUES ('block', 'builtin_relationships', 'stale-op-rel', 1759990000000)
                 """.trimIndent(),
             )
-            v2Conn.execSQL("INSERT INTO memory_entities(memory_id, entity_id) VALUES('mem-manual', 'ent-mom')")
-            v2Conn.execSQL(
-                """
-                INSERT INTO memories(
-                    id, kind, content, summary, tags_json, confidence, importance, pinned,
-                    valid_from, valid_until, status, superseded_by, source_kind,
-                    source_session_id, source_entry_id, source_quote, access_count, last_accessed_at,
-                    created_at, updated_at, deleted_at, revision
-                ) VALUES(
-                    'mem-auto-noise', 'EPISODIC', '曾经聊过一次周末散步', NULL, '[]', 'OBSERVED', 2, 0,
-                    1759993000000, NULL, 'ACTIVE', NULL, 'CHAT_AUTO',
-                    's-2', NULL, NULL, 0, NULL,
-                    1759993000000, 1759993000000, NULL, 1
-                )
-                """.trimIndent(),
-            )
+            v5Conn.execSQL("PRAGMA user_version = 5")
         } finally {
-            v2Conn.close()
+            v5Conn.close()
         }
 
         val store = MemoryStore(rootDir, clock = { nowMs })
         try {
             store.ensure()
+            val backupDb = File(rootDir, "${MemoryDatabase.BACKUPS_DIR_NAME}/memory.v5.backup.db")
+            assertTrue("Expected pre-migration v5 backup", backupDb.isFile && backupDb.length() > 0L)
 
-            val backupDb = File(rootDir, "${MemoryDatabase.BACKUPS_DIR_NAME}/memory.v2.backup.db")
-            val backupMd = File(rootDir, "${MemoryDatabase.BACKUPS_DIR_NAME}/memory-v2-backup.md")
-            assertTrue(backupDb.isFile && backupDb.length() > 0L)
-            assertTrue(backupMd.isFile)
-            val backupMdText = backupMd.readText()
-            assertTrue(backupMdText.contains("对花生严重过敏"))
-            assertTrue(backupMdText.contains("妈妈喜欢低糖清淡饮食"))
-            assertTrue(backupMdText.contains("曾经聊过一次周末散步"))
+            val allBlocks = store.listBlocks(includeArchived = true)
+            assertFalse(allBlocks.any { it.id == "builtin_relationships" })
+            val promoted = allBlocks.firstOrNull { it.id == "builtin_active_threads" }
+            assertNotNull(promoted)
+            assertEquals(MemoryBlockOwner.USER, promoted!!.owner)
+            assertEquals("今年完成全马", promoted.content)
+            assertTrue(promoted.pinned)
 
-            val events = store.listEvents(MemoryEventFilter(limit = 50))
-            assertEquals(setOf("mem-pinned", "mem-manual"), events.map { it.id }.toSet())
-            val pinnedMigrated = store.getEvent("mem-pinned")!!
-            assertEquals(MemoryEpistemicTier.USER_PINNED, pinnedMigrated.epistemicTier)
-            assertTrue(pinnedMigrated.pinned)
-
-            val manualMigrated = store.getEvent("mem-manual")!!
-            assertEquals(listOf("母亲"), manualMigrated.entityNames)
-
-            val entities = store.listEntities()
-            assertEquals(listOf("母亲"), entities.map { it.canonicalName })
-
-            val pauseWindows = store.readPauseWindows()
-            assertEquals(1, pauseWindows.size)
-            assertEquals(1759990000000L, pauseWindows.single().startMs)
-            assertEquals(1759995000000L, pauseWindows.single().endMs)
-
-            val overview = store.overview()
-            assertEquals(1, overview.pendingDispatchJobs)
-            val dequeued = store.dequeueNextJob()
-            assertNotNull(dequeued)
-            assertEquals(DispatchJobKind.MIGRATION_REHYDRATE, dequeued!!.jobKind)
-            assertTrue(dequeued.payloadJson.contains("mem-auto-noise"))
+            val style = store.getBlockBySlug("communication_style")
+            assertNotNull(style)
+            assertEquals(MemoryDomains.WORK, style!!.domain)
 
             val verifyConn = BundledSQLiteDriver().open(dbFile.absolutePath)
             try {
-                assertFalse(MemoryDatabase.tableExists(verifyConn, "memories"))
-                assertFalse(MemoryDatabase.tableExists(verifyConn, "memories_fts"))
-                assertFalse(MemoryDatabase.tableExists(verifyConn, "dream_runs"))
-                assertFalse(MemoryDatabase.tableExists(verifyConn, "sync_ops"))
+                verifyConn.prepare("PRAGMA user_version").use { stmt ->
+                    assertTrue(stmt.step())
+                    assertEquals(MemoryDatabase.SCHEMA_VERSION.toLong(), stmt.getLong(0))
+                }
+                verifyConn.prepare("SELECT target_kind FROM memory_sync_ops WHERE target_kind = 'block' AND target_id = 'builtin_active_threads'").use { stmt ->
+                    assertTrue(stmt.step())
+                    assertEquals("block", stmt.getText(0))
+                }
+                verifyConn.prepare("SELECT 1 FROM memory_sync_ops WHERE target_kind = 'block' AND target_id = 'builtin_relationships'").use { stmt ->
+                    assertFalse("Deleted retired empty builtin must not leave stale sync op", stmt.step())
+                }
+                verifyConn.prepare("SELECT max_chars FROM memory_blocks WHERE id = 'builtin_self_profile'").use { stmt ->
+                    assertTrue(stmt.step())
+                    assertEquals(2_000L, stmt.getLong(0))
+                }
             } finally {
                 verifyConn.close()
             }
         } finally {
             store.close()
+        }
+
+        // Schema error (missing table / malformed future setup) must NOT quarantine/destroy the DB file
+        val schemaErrDir = Files.createTempDirectory("sora-mem-no-quarantine").toFile()
+        try {
+            val badDbFile = File(schemaErrDir, MemoryDatabase.DB_FILE_NAME)
+            val badConn = driver.open(badDbFile.absolutePath)
+            try {
+                badConn.execSQL("CREATE TABLE memory_blocks (id TEXT PRIMARY KEY)")
+                badConn.execSQL("CREATE TABLE sentinel_user_data (id TEXT PRIMARY KEY)")
+                badConn.execSQL("INSERT INTO sentinel_user_data VALUES ('keep-me')")
+                badConn.execSQL("PRAGMA user_version = 5")
+            } finally {
+                badConn.close()
+            }
+            val badStore = MemoryStore(schemaErrDir, clock = { nowMs })
+            var threw = false
+            try {
+                badStore.ensure()
+            } catch (_: Throwable) {
+                threw = true
+            } finally {
+                runCatching { badStore.close() }
+            }
+            assertTrue("Expected schema error to propagate rather than silently quarantining DB", threw)
+            assertTrue("DB file must stay intact on schema migration failure", badDbFile.isFile)
+            val corruptBackups = File(schemaErrDir, MemoryDatabase.BACKUPS_DIR_NAME).listFiles().orEmpty()
+                .filter { it.name.contains("corrupt", ignoreCase = true) }
+            assertTrue("Must not quarantine valid SQLite DB on schema migration failure", corruptBackups.isEmpty())
+        } finally {
+            schemaErrDir.deleteRecursively()
         }
     }
 

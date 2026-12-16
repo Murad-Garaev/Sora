@@ -202,15 +202,43 @@ class GroupWorkingDirToolsTest {
             "conflict",
             "CONFLICT|sha_mismatch|$originalSha|55|Modified by peer",
         )
-        val conflictOut = tools.getValue("group_dir_push").exec(
+        val conflictResult = tools.getValue("group_dir_push").execute(
+            "conflict-call",
             buildJsonObject {
                 put("localPath", "copied/App.kt")
                 put("remotePath", "src/App.kt")
                 put("baseSha256", "deadbeef")
             },
+            null,
+            null,
         )
+        assertEquals(true, conflictResult.isError)
+        val conflictOut = (conflictResult.content.first() as TextContent).text
         assertTrue("Expected CONFLICT output, got: $conflictOut", conflictOut.startsWith("CONFLICT:"))
         assertTrue(conflictOut.contains("currentSha256=$originalSha"))
+
+        assertEquals(
+            io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Parallel,
+            tools.getValue("group_dir_list").executionMode,
+        )
+        assertEquals(
+            io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Parallel,
+            tools.getValue("group_dir_search").executionMode,
+        )
+        assertEquals(
+            io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Parallel,
+            tools.getValue("group_dir_read").executionMode,
+        )
+        assertEquals(
+            io.github.sadami3066.sora.sdk.agent.ToolExecutionMode.Sequential,
+            tools.getValue("group_dir_push").executionMode,
+        )
+        val maxBytesProp = tools.getValue("group_dir_read").parameters["properties"]
+            ?.let { it as kotlinx.serialization.json.JsonObject }
+            ?.get("maxBytes")
+            ?.let { it as kotlinx.serialization.json.JsonObject }
+        val maxBytesDesc = (maxBytesProp?.get("description") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        assertTrue("Expected default 51200 in description, got: $maxBytesDesc", maxBytesDesc.contains("51200"))
 
         // Successful push when remote accepts baseSha256
         simulatedConflict = false

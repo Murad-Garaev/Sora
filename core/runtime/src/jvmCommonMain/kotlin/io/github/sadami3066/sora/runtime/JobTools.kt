@@ -77,7 +77,7 @@ private fun jobTool(binding: SessionBinding, registry: JobRegistry): CodingTool 
                     "job(action=start) has been merged into bash. Call bash with run_in_background=true (and optional label/workdir) to start a background shell job.",
                     isError = true,
                 )
-                "output" -> jobOutput(binding, registry, args)
+                "output" -> jobOutput(binding, registry, args, signal)
                 "list" -> jobList(binding, registry, args)
                 "kill" -> jobKill(binding, registry, args)
                 else -> textResult("action must be output, list or kill.", isError = true)
@@ -86,7 +86,12 @@ private fun jobTool(binding: SessionBinding, registry: JobRegistry): CodingTool 
     },
 )
 
-private suspend fun jobOutput(binding: SessionBinding, registry: JobRegistry, args: JsonObject): AgentToolResult {
+private suspend fun jobOutput(
+    binding: SessionBinding,
+    registry: JobRegistry,
+    args: JsonObject,
+    signal: io.github.sadami3066.sora.sdk.ai.RunSignal?,
+): AgentToolResult {
     validateActionArgs(
         label = "job(action=output)",
         args = args,
@@ -105,8 +110,8 @@ private suspend fun jobOutput(binding: SessionBinding, registry: JobRegistry, ar
     val timeout = args.jobLongOrNull("timeoutMs")
     val read = when {
         !wait -> registry.readIncremental(jobId)
-        timeout == null -> registry.awaitRead(jobId, wait = true, waitForExit = waitForExit)
-        else -> registry.awaitRead(jobId, wait = true, timeoutMs = timeout, waitForExit = waitForExit)
+        timeout == null -> registry.awaitRead(jobId, wait = true, waitForExit = waitForExit, signal = signal)
+        else -> registry.awaitRead(jobId, wait = true, timeoutMs = timeout, waitForExit = waitForExit, signal = signal)
     }
     val status = "[status: ${jobStatusText(read.status, read.exitCode)}]"
     val trimmed = read.output.trimEnd('\n')

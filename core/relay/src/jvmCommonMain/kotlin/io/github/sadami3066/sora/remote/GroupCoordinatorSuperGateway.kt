@@ -4,18 +4,28 @@ import io.github.sadami3066.sora.runtime.BotBlueprint
 import io.github.sadami3066.sora.runtime.GroupDispatchMode
 import io.github.sadami3066.sora.runtime.GroupLocalAttachment
 import io.github.sadami3066.sora.runtime.GroupMessageImage
+import io.github.sadami3066.sora.runtime.GroupReplyStatus
+import io.github.sadami3066.sora.runtime.GroupRuntimeEvent
 import io.github.sadami3066.sora.runtime.ProjectGroup
+import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.superagent.GroupSuperGateway
 import io.github.sadami3066.sora.runtime.superagent.GroupSuperInspectResult
 import io.github.sadami3066.sora.runtime.superagent.GroupSuperSendResult
+import io.github.sadami3066.sora.runtime.superagent.GroupSuperUpdate
 import io.github.sadami3066.sora.runtime.superagent.findGroupByQuery
 import java.io.File
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 class GroupCoordinatorSuperGateway(
     private val coordinatorProvider: () -> GroupCoordinator,
@@ -27,6 +37,62 @@ class GroupCoordinatorSuperGateway(
     private val imageNormalizer: suspend (File) -> GroupMessageImage? = { null },
 ) : GroupSuperGateway {
 
+    private val dispatchedMessageLock = Any()
+    private val trackedMessageIds = object : LinkedHashSet<String>() {
+        override fun add(element: String): Boolean {
+            val added = super.add(element)
+            while (size > MAX_TRACKED_GROUP_MESSAGES) {
+                val it = iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            return added
+        }
+    }
+
+    override val groupUpdates: Flow<GroupSuperUpdate> = flow {
+        val coord = coordinatorProvider()
+        val seenKeys = HashSet<String>()
+        coord.events.collect { event ->
+            val updated = event as? GroupRuntimeEvent.ReplyUpdated ?: return@collect
+            val tracked = synchronized(dispatchedMessageLock) { updated.messageId in trackedMessageIds }
+            if (!tracked) return@collect
+            val reply = updated.reply
+            val question = reply.pendingQuestion
+            if (!reply.status.isTerminal && question == null) return@collect
+            val dedupKey = "${reply.messageId}:${reply.botRef}:${reply.status.name}:${question?.requestId.orEmpty()}"
+            if (!seenKeys.add(dedupKey)) return@collect
+            if (seenKeys.size > MAX_TRACKED_GROUP_MESSAGES * 4) {
+                seenKeys.clear()
+                seenKeys.add(dedupKey)
+            }
+            val groupName = coord.groups.value.firstOrNull { it.id == updated.groupId }?.name ?: updated.groupId
+            val cardTitles = reply.cards.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val title = (obj["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val tool = (obj["toolName"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                title ?: tool
+            }
+            emit(
+                GroupSuperUpdate(
+                    groupId = updated.groupId,
+                    groupName = groupName,
+                    messageId = updated.messageId,
+                    botRef = reply.botRef,
+                    botName = reply.botName,
+                    status = reply.status,
+                    summary = reply.text,
+                    error = reply.error,
+                    pendingQuestion = question,
+                    cardTitles = cardTitles,
+                    timestamp = reply.updatedAt,
+                ),
+            )
+        }
+    }
+
     override fun currentGroups(): List<ProjectGroup> =
         if (coordinatorInitialized()) coordinatorProvider().groups.value else emptyList()
 
@@ -35,6 +101,33 @@ class GroupCoordinatorSuperGateway(
         message: String,
         mentionBotQueries: List<String>,
         attachmentPaths: List<String>,
+    ): GroupSuperSendResult = dispatchToGroup(
+        groupQuery = groupQuery,
+        message = message,
+        mentionBotQueries = mentionBotQueries,
+        attachmentPaths = attachmentPaths,
+        mode = GroupDispatchMode.QUEUE,
+    )
+
+    override suspend fun steerGroup(
+        groupQuery: String,
+        message: String,
+        mentionBotQueries: List<String>,
+        attachmentPaths: List<String>,
+    ): GroupSuperSendResult = dispatchToGroup(
+        groupQuery = groupQuery,
+        message = message,
+        mentionBotQueries = mentionBotQueries,
+        attachmentPaths = attachmentPaths,
+        mode = GroupDispatchMode.STEER,
+    )
+
+    private suspend fun dispatchToGroup(
+        groupQuery: String,
+        message: String,
+        mentionBotQueries: List<String>,
+        attachmentPaths: List<String>,
+        mode: GroupDispatchMode,
     ): GroupSuperSendResult {
         val coord = coordinatorProvider()
         val group = resolveGroup(coord.groups.value, groupQuery)
@@ -51,9 +144,12 @@ class GroupCoordinatorSuperGateway(
             text = message,
             images = images,
             targetBotRefs = resolvedMentions,
-            mode = GroupDispatchMode.QUEUE,
+            mode = mode,
             attachments = attachments,
         )
+        synchronized(dispatchedMessageLock) {
+            trackedMessageIds.add(created.id)
+        }
         return GroupSuperSendResult(
             group = group,
             messageId = created.id,
@@ -69,14 +165,58 @@ class GroupCoordinatorSuperGateway(
         return GroupSuperInspectResult(group = group, recentMessages = page.messages)
     }
 
-    override suspend fun stopGroup(groupQuery: String): Int {
+    override suspend fun stopGroup(groupQuery: String): Int = stopGroup(groupQuery, null)
+
+    override suspend fun stopGroup(groupQuery: String, memberQuery: String?): Int {
         val coord = coordinatorProvider()
         val group = resolveGroup(coord.groups.value, groupQuery)
-        val activeCount = coord.listMessages(group.id, limit = 100).messages.sumOf { msg ->
-            msg.replies.count { !it.status.isTerminal }
+        val selfId = selfDeviceIdProvider().trim().ifEmpty { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        val memberRef = memberQuery?.trim()?.takeIf { it.isNotEmpty() }?.let { query ->
+            resolveTargetRefs(group, listOf(query), selfId).first()
         }
-        coord.stopGroup(groupId = group.id, cancelQueued = true)
+        val activeCount = coord.listMessages(group.id, limit = 100).messages.sumOf { msg ->
+            msg.replies.count { !it.status.isTerminal && (memberRef == null || it.botRef == memberRef) }
+        }
+        coord.stopGroup(groupId = group.id, botRef = memberRef, cancelQueued = true)
         return activeCount
+    }
+
+    override suspend fun answerGroupQuestion(
+        groupQuery: String,
+        messageId: String,
+        memberQuery: String,
+        requestId: String,
+        answers: List<QuestionAnswer>,
+    ) {
+        val coord = coordinatorProvider()
+        val group = resolveGroup(coord.groups.value, groupQuery)
+        val selfId = selfDeviceIdProvider().trim().ifEmpty { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        val memberRef = resolveTargetRefs(group, listOf(memberQuery), selfId).first()
+        coord.answerReplyQuestion(
+            groupId = group.id,
+            messageId = messageId.trim(),
+            botRef = memberRef,
+            requestId = requestId.trim(),
+            answers = answers,
+        )
+    }
+
+    override suspend fun dismissGroupQuestion(
+        groupQuery: String,
+        messageId: String,
+        memberQuery: String,
+        requestId: String,
+    ) {
+        val coord = coordinatorProvider()
+        val group = resolveGroup(coord.groups.value, groupQuery)
+        val selfId = selfDeviceIdProvider().trim().ifEmpty { SuperRuntime.DEFAULT_LOCAL_DEVICE_ID }
+        val memberRef = resolveTargetRefs(group, listOf(memberQuery), selfId).first()
+        coord.cancelReplyQuestion(
+            groupId = group.id,
+            messageId = messageId.trim(),
+            botRef = memberRef,
+            requestId = requestId.trim(),
+        )
     }
 
     private fun resolveGroup(groups: List<ProjectGroup>, query: String): ProjectGroup =
@@ -117,7 +257,7 @@ class GroupCoordinatorSuperGateway(
         val attachments = mutableListOf<GroupLocalAttachment>()
         val stagedDir = File(attachmentRootProvider(), "super-staged/$groupId").apply { mkdirs() }
         for (raw in paths) {
-            val clean = raw.trim()
+            val clean = raw.trim().trim('<', '>', '"', '\'')
             if (clean.isEmpty()) continue
             val sourceFile = if (clean.startsWith("bot-artifact://")) {
                 artifactResolver?.invoke(clean)
@@ -187,5 +327,6 @@ class GroupCoordinatorSuperGateway(
 
     companion object {
         private const val MAX_STAGE_ATTACHMENT_BYTES = 50L * 1024 * 1024
+        private const val MAX_TRACKED_GROUP_MESSAGES = 256
     }
 }

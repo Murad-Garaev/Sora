@@ -34,3 +34,12 @@ interface HostEnvironment {
 interface HostEnvironmentProvider {
     fun current(): HostEnvironment
 }
+
+/**
+ * Returns the active system shell privilege tier (`"root"` or `"adb"`), or `null` when unavailable.
+ */
+fun HostEnvironment.systemShellTier(): String? = when {
+    system == null -> null
+    capabilities.isRoot -> "root"
+    else -> "adb"
+}

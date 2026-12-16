@@ -48,54 +48,71 @@ internal class MemoryDatabase(
     }
 
     private fun openVerifiedConnection(): SQLiteConnection {
-        val opened = runCatching { openAndInit() }.getOrNull()
-        if (opened != null) return opened
-        quarantineCorruptDb()
-        return openAndInit()
+        val conn = try {
+            openAndCheckQuickCheck()
+        } catch (error: Throwable) {
+            logWarn(TAG, "corrupt memory database quarantined: ${error.message}")
+            quarantineCorruptDb()
+            openAndCheckQuickCheck()
+        }
+        return initializeSchema(conn)
     }
 
-    private fun openAndInit(): SQLiteConnection {
-        var conn = openConfiguredConnection()
+    private fun openAndCheckQuickCheck(): SQLiteConnection {
+        val conn = openConfiguredConnection()
         try {
             val ok = conn.prepare("PRAGMA quick_check").use { stmt ->
                 stmt.step() && stmt.getText(0).equals("ok", ignoreCase = true)
             }
             if (!ok) error("SQLite quick_check failed")
-
-            if (needsV2Migration(conn)) {
-                MemoryV2Migrator.writeMarkdownBackup(conn, File(rootDir, BACKUPS_DIR_NAME), clock())
-                runCatching { conn.execSQL("PRAGMA wal_checkpoint(TRUNCATE)") }
-                conn.close()
-                MemoryV2Migrator.copyDbFileBackup(dbFile, File(rootDir, BACKUPS_DIR_NAME))
-                conn = openConfiguredConnection()
-                inTransaction(conn) { tx ->
-                    createV3Schema(tx)
-                    seedBuiltInBlocks(tx, clock())
-                    MemoryV2Migrator.migrateV2ToV3InTx(tx, clock())
-                    tx.execSQL("PRAGMA user_version = $SCHEMA_VERSION")
-                }
-            } else {
-                inTransaction(conn) { tx ->
-                    val userVersion = tx.prepare("PRAGMA user_version").use { stmt ->
-                        if (stmt.step()) stmt.getLong(0).toInt() else 0
-                    }
-                    createV3Schema(tx)
-                    ensureV3Columns(tx)
-                    if (userVersion < SCHEMA_VERSION) {
-                        migrateV3ToV4IfNeeded(tx)
-                        migrateV4ToV5IfNeeded(tx)
-                    }
-                    seedBuiltInBlocks(tx, clock())
-                    if (userVersion < SCHEMA_VERSION) {
-                        tx.execSQL("PRAGMA user_version = $SCHEMA_VERSION")
-                    }
-                }
-            }
             return conn
         } catch (error: Throwable) {
             runCatching { conn.close() }
             throw error
         }
+    }
+
+    private fun initializeSchema(conn: SQLiteConnection): SQLiteConnection {
+        var activeConn = conn
+        try {
+            val initialVersion = activeConn.prepare("PRAGMA user_version").use { stmt ->
+                if (stmt.step()) stmt.getLong(0).toInt() else 0
+            }
+            if (initialVersion in 1 until SCHEMA_VERSION && dbFile.exists()) {
+                runCatching { activeConn.execSQL("PRAGMA wal_checkpoint(TRUNCATE)") }
+                activeConn.close()
+                backupDatabaseFile(initialVersion)
+                activeConn = openAndCheckQuickCheck()
+            }
+            inTransaction(activeConn) { tx ->
+                val userVersion = tx.prepare("PRAGMA user_version").use { stmt ->
+                    if (stmt.step()) stmt.getLong(0).toInt() else 0
+                }
+                createV3Schema(tx)
+                ensureV3Columns(tx)
+                if (userVersion < SCHEMA_VERSION) {
+                    migrateV3ToV4IfNeeded(tx)
+                    migrateV4ToV5IfNeeded(tx)
+                    migrateV5ToV6IfNeeded(tx, clock())
+                }
+                seedBuiltInBlocks(tx, clock())
+                if (userVersion < SCHEMA_VERSION) {
+                    tx.execSQL("PRAGMA user_version = $SCHEMA_VERSION")
+                }
+            }
+            return activeConn
+        } catch (error: Throwable) {
+            runCatching { activeConn.close() }
+            throw error
+        }
+    }
+
+    private fun backupDatabaseFile(fromVersion: Int) {
+        if (!dbFile.exists()) return
+        val backupDir = File(rootDir, BACKUPS_DIR_NAME)
+        backupDir.mkdirs()
+        val target = File(backupDir, "memory.v$fromVersion.backup.db")
+        dbFile.copyTo(target, overwrite = true)
     }
 
     private fun openConfiguredConnection(): SQLiteConnection {
@@ -135,9 +152,6 @@ internal class MemoryDatabase(
         }
     }
 
-    private fun needsV2Migration(conn: SQLiteConnection): Boolean =
-        tableExists(conn, "memories") && !tableExists(conn, "memory_events")
-
     private fun quarantineCorruptDb() {
         val stamp = CORRUPT_STAMP.format(LocalDateTime.now())
         listOf("", "-wal", "-shm").forEach { suffix ->
@@ -167,9 +181,16 @@ internal class MemoryDatabase(
         private const val TAG = "MemoryDatabase"
         const val DB_FILE_NAME = "memory.db"
         const val BACKUPS_DIR_NAME = "backups"
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 6
 
         fun builtInBlockId(slug: String): String = "builtin_$slug"
+
+        private val LEGACY_CHINESE_BUILTIN_TITLES = mapOf(
+            "self_profile" to "关于我与人生阶段",
+            "preferences_boundaries" to "品味偏好与雷区",
+            "life_rhythm_health" to "生活节律与健康",
+            "work_study" to "工作与学习域",
+        )
 
         private val LEGACY_FILES = listOf(
             "profile.md",
@@ -198,26 +219,26 @@ internal class MemoryDatabase(
         private val BUILTIN_BLOCKS = listOf(
             BuiltinBlockSeed(
                 slug = "self_profile",
-                title = "关于我与人生阶段",
-                purpose = "个人背景、身份角色与当前人生阶段主线",
+                title = "About Me & Life Stage",
+                purpose = "Core identity, background, location, and current life stage",
                 domain = MemoryDomains.PERSONAL,
                 sensitivity = MemorySensitivity.NORMAL,
                 maxChars = 2_000,
                 sortOrder = 10,
             ),
             BuiltinBlockSeed(
-                slug = "relationships",
-                title = "重要关系圈",
-                purpose = "家人、伴侣、挚友与核心合作者速览",
-                domain = MemoryDomains.RELATIONSHIPS,
-                sensitivity = MemorySensitivity.PRIVATE,
-                maxChars = 2_200,
+                slug = "communication_style",
+                title = "Communication & Collaboration Style",
+                purpose = "Response tone, formatting habits, collaboration preferences, and communication guardrails (shared with work assistants)",
+                domain = MemoryDomains.WORK,
+                sensitivity = MemorySensitivity.NORMAL,
+                maxChars = 1_600,
                 sortOrder = 20,
             ),
             BuiltinBlockSeed(
                 slug = "preferences_boundaries",
-                title = "品味偏好与雷区",
-                purpose = "饮食、审美、消费、沟通风格、禁忌与相处默契（保留语境限定）",
+                title = "Tastes, Preferences & Boundaries",
+                purpose = "Food, aesthetics, lifestyle tastes, personal dislikes, and boundaries (preserve context qualifiers)",
                 domain = MemoryDomains.PERSONAL,
                 sensitivity = MemorySensitivity.NORMAL,
                 maxChars = 2_000,
@@ -225,30 +246,21 @@ internal class MemoryDatabase(
             ),
             BuiltinBlockSeed(
                 slug = "life_rhythm_health",
-                title = "生活节律与健康",
-                purpose = "作息、运动、健康注意、常住地与出行偏好",
+                title = "Routine & Wellbeing",
+                purpose = "Sleep and daily rhythm, exercise, health notes, allergies, and long-term habits",
                 domain = MemoryDomains.LIFE,
                 sensitivity = MemorySensitivity.PRIVATE,
                 maxChars = 1_800,
                 sortOrder = 40,
             ),
             BuiltinBlockSeed(
-                slug = "active_threads",
-                title = "当前在办与长期目标",
-                purpose = "正在推进的个人事项、约定与中长期愿景",
-                domain = MemoryDomains.PERSONAL,
-                sensitivity = MemorySensitivity.NORMAL,
-                maxChars = 2_200,
-                sortOrder = 50,
-            ),
-            BuiltinBlockSeed(
                 slug = "work_study",
-                title = "工作与学习域",
-                purpose = "职业或学业背景、当前项目与专业习惯（与私人生活解耦）",
+                title = "Work & Study",
+                purpose = "Career or academic track, active work domains, tech/method stack, and professional habits",
                 domain = MemoryDomains.WORK,
                 sensitivity = MemorySensitivity.NORMAL,
                 maxChars = 2_000,
-                sortOrder = 60,
+                sortOrder = 50,
             ),
         )
 
@@ -471,9 +483,6 @@ internal class MemoryDatabase(
             )
             conn.execSQL(
                 "CREATE INDEX IF NOT EXISTS idx_dispatch_priority ON memory_dispatch_queue(attempts, priority DESC, created_at ASC)",
-            )
-            conn.execSQL(
-                "CREATE INDEX IF NOT EXISTS idx_dispatch_retry ON memory_dispatch_queue(attempts, next_retry_at, priority DESC, created_at ASC)",
             )
             conn.execSQL(
                 """
@@ -729,6 +738,94 @@ internal class MemoryDatabase(
                   AND pinned = 0 AND status = 'ACTIVE' AND deleted_at IS NULL
                 """.trimIndent(),
             )
+        }
+
+        fun migrateV5ToV6IfNeeded(conn: SQLiteConnection, nowMs: Long) {
+            data class RetiredRow(val id: String, val content: String, val pinned: Boolean, val updatedAt: Long)
+
+            val retiredRows = ArrayList<RetiredRow>()
+            conn.prepare(
+                """
+                SELECT id, content, pinned, updated_at
+                FROM memory_blocks
+                WHERE id IN ('builtin_relationships', 'builtin_active_threads')
+                  AND owner = 'BUILTIN'
+                  AND deleted_at IS NULL
+                """.trimIndent(),
+            ).use { stmt ->
+                while (stmt.step()) {
+                    retiredRows += RetiredRow(
+                        id = stmt.getText(0),
+                        content = stmt.getText(1),
+                        pinned = stmt.getLong(2) != 0L,
+                        updatedAt = stmt.getLong(3),
+                    )
+                }
+            }
+            retiredRows.forEach { row ->
+                if (row.content.isBlank() && !row.pinned) {
+                    conn.prepare("DELETE FROM memory_blocks WHERE id = ?").use { del ->
+                        del.bindText(1, row.id)
+                        del.step()
+                    }
+                    conn.prepare("DELETE FROM memory_sync_ops WHERE target_kind = ? AND target_id = ?").use { delOp ->
+                        delOp.bindText(1, MemorySyncKind.BLOCK.wire)
+                        delOp.bindText(2, row.id)
+                        delOp.step()
+                    }
+                } else {
+                    val promotedTs = maxOf(row.updatedAt, nowMs)
+                    conn.prepare(
+                        """
+                        UPDATE memory_blocks
+                        SET owner = 'USER', updated_at = ?, revision = revision + 1
+                        WHERE id = ?
+                        """.trimIndent(),
+                    ).use { upd ->
+                        upd.bindLong(1, promotedTs)
+                        upd.bindText(2, row.id)
+                        upd.step()
+                    }
+                    MemorySyncStorage.markDirty(conn, MemorySyncKind.BLOCK, row.id, promotedTs)
+                }
+            }
+
+            BUILTIN_BLOCKS.forEach { seed ->
+                val targetId = builtInBlockId(seed.slug)
+                conn.prepare(
+                    """
+                    UPDATE memory_blocks
+                    SET title = ?, purpose = ?, sort_order = ?
+                    WHERE id = ? AND owner = 'BUILTIN' AND deleted_at IS NULL
+                      AND updated_at = 0 AND TRIM(content) = ''
+                    """.trimIndent(),
+                ).use { upd ->
+                    upd.bindText(1, seed.title)
+                    upd.bindText(2, seed.purpose)
+                    upd.bindLong(3, seed.sortOrder.toLong())
+                    upd.bindText(4, targetId)
+                    upd.step()
+                }
+                val legacyTitle = LEGACY_CHINESE_BUILTIN_TITLES[seed.slug]
+                if (legacyTitle != null) {
+                    conn.prepare(
+                        """
+                        UPDATE memory_blocks
+                        SET title = ?, purpose = ?, sort_order = ?
+                        WHERE id = ? AND owner = 'BUILTIN' AND deleted_at IS NULL AND title = ?
+                        """.trimIndent(),
+                    ).use { upd ->
+                        upd.bindText(1, seed.title)
+                        upd.bindText(2, seed.purpose)
+                        upd.bindLong(3, seed.sortOrder.toLong())
+                        upd.bindText(4, targetId)
+                        upd.bindText(5, legacyTitle)
+                        upd.step()
+                    }
+                }
+            }
+
+            conn.execSQL("DELETE FROM memory_dispatch_queue WHERE LOWER(job_kind) = 'migration_rehydrate'")
         }
 
         fun seedBuiltInBlocks(conn: SQLiteConnection, nowMs: Long) {

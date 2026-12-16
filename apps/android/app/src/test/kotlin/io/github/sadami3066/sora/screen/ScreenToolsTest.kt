@@ -771,7 +771,7 @@ class ScreenToolsTest {
     fun waitToolReportsTimeoutWithCurrentWindow() = runTest {
         controller.waitOutcome = ScreenWaitOutcome(matched = false, packageName = "com.example", windowTitle = "设置")
         val result = run("screen_wait", buildJsonObject { put("forText", "OK") })
-        assertNull(result.isError)
+        assertEquals(true, result.isError)
         val text = result.text()
         assertTrue(text.contains("\"ok\":false"))
         assertTrue(text.contains("\"reason\":\"timeout\""))

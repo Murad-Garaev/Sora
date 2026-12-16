@@ -32,6 +32,7 @@ class HostMarketService(
     private val registryUrl: String = HostMarketDefaults.REGISTRY_URL,
     private val publicKeyBase64: String = HostMarketDefaults.PUBLIC_KEY_DER_BASE64,
     private val expectedKeyId: String = HostMarketDefaults.KEY_ID,
+    private val routeUrlsFor: (String) -> List<String> = ::defaultMarketRouteUrls,
 ) {
     private val registryFile = File(marketDir, "registry.json")
     private val signatureFile = File(marketDir, "registry.json.sig")
@@ -194,48 +195,86 @@ class HostMarketService(
 
     private fun downloadVerified(artifact: HostMarketArtifact, maxBytes: Long): File {
         downloadDir.mkdirs()
-        val tmpFile = Files.createTempFile(downloadDir.toPath(), "skill-", ".zip.part").toFile()
-        var deleteTemp = true
-        try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val request = Request.Builder().url(artifact.url).get().build()
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("Download failed (HTTP ${response.code})")
-                val body = response.body
-                if (body.contentLength() > maxBytes) error("File exceeds size limit")
-                tmpFile.outputStream().use { output ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(16 * 1024)
-                        var total = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            total += read
-                            if (total > maxBytes) error("File exceeds size limit")
-                            digest.update(buffer, 0, read)
-                            output.write(buffer, 0, read)
+        val candidates = routeUrlsFor(artifact.url).ifEmpty { listOf(artifact.url) }
+        var lastError: Throwable? = null
+        for (candidateUrl in candidates) {
+            val tmpFile = Files.createTempFile(downloadDir.toPath(), "skill-", ".zip.part").toFile()
+            var deleteTemp = true
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val request = Request.Builder().url(candidateUrl).get().build()
+                http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("Download failed (HTTP ${response.code})")
+                    val body = response.body
+                    if (body.contentLength() > maxBytes) error("File exceeds size limit")
+                    tmpFile.outputStream().use { output ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > maxBytes) error("File exceeds size limit")
+                                digest.update(buffer, 0, read)
+                                output.write(buffer, 0, read)
+                            }
                         }
                     }
                 }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(artifact.sha256, ignoreCase = true)) {
+                    error("File checksum verification failed")
+                }
+                if (tmpFile.length() != artifact.size) {
+                    error("File size verification failed")
+                }
+                deleteTemp = false
+                return tmpFile
+            } catch (error: Throwable) {
+                lastError = error
+            } finally {
+                if (deleteTemp) runCatching { tmpFile.delete() }
             }
-            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualSha.equals(artifact.sha256, ignoreCase = true)) {
-                error("File checksum verification failed")
-            }
-            if (tmpFile.length() != artifact.size) {
-                error("File size verification failed")
-            }
-            deleteTemp = false
-            return tmpFile
-        } finally {
-            if (deleteTemp) runCatching { tmpFile.delete() }
         }
+        throw (lastError ?: IllegalStateException("Download failed"))
     }
 
     private fun fetchRemote(): FetchedRegistry {
-        val registryBytes = fetchBytes(registryUrl, HostMarketDefaults.MAX_REGISTRY_BYTES)
-        val sigBytes = fetchBytes(registryUrl + HostMarketDefaults.SIGNATURE_SUFFIX, 4096)
-        return verifyAndParse(registryBytes, sigBytes)
+        val candidates = routeUrlsFor(registryUrl).ifEmpty { listOf(registryUrl) }
+        var lastError: Throwable? = null
+        for (candidateUrl in candidates) {
+            try {
+                val registryBytes = fetchBytes(candidateUrl, HostMarketDefaults.MAX_REGISTRY_BYTES)
+                val sigBytes = fetchBytes(candidateUrl + HostMarketDefaults.SIGNATURE_SUFFIX, 4096)
+                return verifyAndParse(registryBytes, sigBytes)
+            } catch (error: Throwable) {
+                lastError = error
+            }
+        }
+        throw (lastError ?: IllegalStateException("Unable to fetch market catalog"))
+    }
+
+    companion object {
+        private const val MARKET_PAGES_BASE = "https://sadami3066.github.io/Sora-Market/"
+        private const val GITHUB_RAW_BASE = "https://raw.githubusercontent.com/"
+
+        internal fun defaultMarketRouteUrls(url: String): List<String> = when {
+            url.startsWith(MARKET_PAGES_BASE) -> listOf(
+                url,
+                "https://gh-proxy.com/$url",
+                "https://ghfast.top/$url",
+            )
+            (url.startsWith("https://github.com/") && "/releases/download/" in url) ||
+                url.startsWith(GITHUB_RAW_BASE) -> listOf(
+                url,
+                "https://gh-proxy.com/$url",
+                "https://ghfast.top/$url",
+                "https://hk.gh-proxy.com/$url",
+                "https://cdn.gh-proxy.org/$url",
+            )
+            else -> listOf(url)
+        }
     }
 
     private fun fetchBytes(url: String, maxBytes: Long): ByteArray {

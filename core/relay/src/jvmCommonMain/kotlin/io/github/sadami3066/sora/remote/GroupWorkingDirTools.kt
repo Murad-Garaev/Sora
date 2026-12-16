@@ -2,6 +2,7 @@ package io.github.sadami3066.sora.remote
 
 import io.github.sadami3066.sora.data.relay.RemoteCallCodes
 import io.github.sadami3066.sora.sdk.agent.AgentToolResult
+import io.github.sadami3066.sora.sdk.agent.ToolExecutionMode
 import io.github.sadami3066.sora.sdk.ai.RunSignal
 import io.github.sadami3066.sora.sdk.coding.tools.CodingTool
 import io.github.sadami3066.sora.sdk.coding.tools.formatSize
@@ -31,7 +32,7 @@ import kotlinx.serialization.json.putJsonObject
  * group shared working directory is hosted on a different device via Relay.
  */
 object GroupWorkingDirTools {
-    private const val DEFAULT_READ_BYTES = 256 * 1024L
+    private const val DEFAULT_READ_BYTES = 50 * 1024L
     private const val MAX_READ_BYTES = 2L * 1024L * 1024L
     private const val DEFAULT_SEARCH_RESULTS = 50
     private const val MAX_SEARCH_RESULTS = 200
@@ -130,6 +131,7 @@ object GroupWorkingDirTools {
         },
         label = "group_dir_list",
         promptSnippet = "List remote group working directory",
+        executionMode = ToolExecutionMode.Parallel,
         execute = { _, args, signal, _ ->
             signal?.throwIfAborted()
             val relPath = args.optString("path")
@@ -138,6 +140,7 @@ object GroupWorkingDirTools {
                 is RemoteFileResult.Ok -> res.value
                 is RemoteFileResult.Error -> failRemoteError(res, hostLabel, remotePath)
             }
+            signal?.throwIfAborted()
             val text = buildString {
                 appendLine("Group directory ($hostLabel): ${relPath?.ifBlank { "." } ?: "."} [${listing.path}]")
                 if (listing.entries.isEmpty()) {
@@ -184,6 +187,7 @@ object GroupWorkingDirTools {
         },
         label = "group_dir_search",
         promptSnippet = "Search files in remote group working directory",
+        executionMode = ToolExecutionMode.Parallel,
         execute = { _, args, signal, _ ->
             signal?.throwIfAborted()
             val query = args.reqString("query")
@@ -252,13 +256,14 @@ object GroupWorkingDirTools {
                 }
                 putJsonObject("maxBytes") {
                     put("type", "integer")
-                    put("description", "Optional byte limit to read (default 262144, max 2097152).")
+                    put("description", "Optional byte limit to read (default 51200, max 2097152).")
                 }
             }
             put("required", buildJsonArray { add("path") })
         },
         label = "group_dir_read",
         promptSnippet = "Read file and sha256 from remote group working directory",
+        executionMode = ToolExecutionMode.Parallel,
         execute = { _, args, signal, _ ->
             signal?.throwIfAborted()
             val relPath = args.reqString("path")
@@ -269,6 +274,7 @@ object GroupWorkingDirTools {
                 is RemoteFileResult.Ok -> st.value
                 is RemoteFileResult.Error -> failRemoteError(st, hostLabel, remotePath)
             }
+            signal?.throwIfAborted()
             if (stat.isDirectory) {
                 throw IllegalArgumentException("Path is a directory, use group_dir_list instead: $relPath")
             }
@@ -287,6 +293,7 @@ object GroupWorkingDirTools {
                 is RemoteFileResult.Ok -> Unit
                 is RemoteFileResult.Error -> failRemoteError(dl, hostLabel, remotePath)
             }
+            signal?.throwIfAborted()
             val bytes = out.toByteArray()
             val sniffLimit = minOf(bytes.size, 4096)
             for (i in 0 until sniffLimit) {
@@ -295,7 +302,7 @@ object GroupWorkingDirTools {
                 }
             }
             val truncated = stat.size > bytes.size
-            val content = bytes.toString(Charsets.UTF_8)
+            val content = decodeUtf8PrefixSafe(bytes)
             val header = buildString {
                 appendLine("path: $relPath")
                 appendLine("size: ${stat.size}")
@@ -358,6 +365,7 @@ object GroupWorkingDirTools {
                 is RemoteFileResult.Ok -> st.value
                 is RemoteFileResult.Error -> failRemoteError(st, hostLabel, remotePath)
             }
+            signal?.throwIfAborted()
             if (stat.isDirectory) {
                 throw IllegalArgumentException("Remote path is a directory: $relRemote")
             }
@@ -382,6 +390,7 @@ object GroupWorkingDirTools {
                         )
                     }
                 }
+                signal?.throwIfAborted()
                 when (res) {
                     is RemoteFileResult.Ok -> {
                         withContext(Dispatchers.IO) {
@@ -487,6 +496,7 @@ object GroupWorkingDirTools {
                     )
                 }
             }
+            signal?.throwIfAborted()
             when (uploadRes) {
                 is RemoteFileResult.Ok -> {
                     val info = uploadRes.value
@@ -522,6 +532,7 @@ object GroupWorkingDirTools {
                                 if (curSha.isNotEmpty()) put("currentSha256", curSha)
                                 if (curMtime != null) put("currentModifiedAt", curMtime)
                             },
+                            isError = true,
                         )
                     } else {
                         failRemoteError(uploadRes, hostLabel, remotePath)
@@ -578,6 +589,27 @@ object GroupWorkingDirTools {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun decodeUtf8PrefixSafe(bytes: ByteArray): String {
+        var end = bytes.size
+        if (end == 0) return ""
+        var leadIndex = end - 1
+        while (leadIndex >= 0 && (bytes[leadIndex].toInt() and 0xC0) == 0x80) {
+            leadIndex--
+        }
+        if (leadIndex >= 0) {
+            val leadByte = bytes[leadIndex].toInt() and 0xFF
+            val expectedLen = when {
+                (leadByte and 0x80) == 0 -> 1
+                (leadByte and 0xE0) == 0xC0 -> 2
+                (leadByte and 0xF0) == 0xE0 -> 3
+                (leadByte and 0xF8) == 0xF0 -> 4
+                else -> 1
+            }
+            if (leadIndex + expectedLen > end) end = leadIndex
+        }
+        return String(bytes, 0, end, Charsets.UTF_8)
     }
 
     private fun JsonObject.reqString(key: String): String =
