@@ -1,6 +1,9 @@
 name: Build RU APK
 
 # Личная сборка русской версии: кнопка запуска + автозапуск на ветке ru.
+# Если в Secrets лежит постоянный keystore — собирается подписанный release APK,
+# который ставится поверх предыдущего без потери данных. Если секретов нет —
+# откат на debug-сборку.
 on:
   workflow_dispatch:
   push:
@@ -31,12 +34,48 @@ jobs:
           SDK_ROOT="$(sora_android_sdk || echo "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}")"
           sora_ensure_sdk_components "$SDK_ROOT"
 
-      - name: Build debug APK
-        run: ./gradlew :apps:android:app:assembleDebug --no-daemon --stacktrace
+      - name: Prepare signing (constant keystore)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ]; then
+            echo "Секретов подписи нет — соберём debug APK."
+            exit 0
+          fi
+          printf '%s' "$KS_B64" | base64 -d > apps/android/release.jks
+          {
+            echo "storeFile=release.jks"
+            echo "storePassword=$KS_PASS"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASS"
+          } > apps/android/keystore.properties
+          echo "SIGNING=release" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: |
+          if [ "${SIGNING:-}" = "release" ]; then
+            TASK=assembleRelease
+          else
+            TASK=assembleDebug
+          fi
+          echo "Собираю :apps:android:app:$TASK"
+          ./gradlew ":apps:android:app:$TASK" --no-daemon --stacktrace
+
+      - name: Verify APK signature
+        run: |
+          APK=$(ls apps/android/app/build/outputs/apk/*/*.apk | head -1)
+          echo "APK: $APK"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK" | head -8
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          name: sora-ru-debug
-          path: apps/android/app/build/outputs/apk/debug/*.apk
+          name: sora-ru-apk
+          path: apps/android/app/build/outputs/apk/*/*.apk
           if-no-files-found: error
