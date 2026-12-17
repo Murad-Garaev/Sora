@@ -35,6 +35,7 @@ internal fun speechErrorMessage(error: SpeechError): String = when (error) {
     SpeechError.LANGUAGE_UNAVAILABLE, SpeechError.LANGUAGE_NOT_SUPPORTED ->
         "Speech recognition does not support the current language"
 
+    SpeechError.CONFIGURATION -> "Speech recognition is not configured; check the key in settings"
     SpeechError.SERVER -> "Speech recognition server error"
     SpeechError.SERVER_DISCONNECTED -> "Speech recognition server disconnected"
     SpeechError.CLIENT -> "Speech recognition client error"

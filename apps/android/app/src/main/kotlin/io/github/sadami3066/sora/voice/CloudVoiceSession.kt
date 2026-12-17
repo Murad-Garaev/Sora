@@ -240,8 +240,8 @@ internal class CloudVoiceSession(
         }
         if (count == 0) return 0.08f
         val rms = sqrt(sum / count)
-        val db = 20 * log10(rms.coerceAtLeast(1e-7))
-        return ((db + 2f) / 12f).coerceIn(0.08f, 1f)
+        val db = 20.0 * log10(rms.coerceAtLeast(1e-7))
+        return (((db + 2.0) / 12.0)).toFloat().coerceIn(0.08f, 1f)
     }
 
     private fun wavBytes(pcm: ByteArray): ByteArray {
