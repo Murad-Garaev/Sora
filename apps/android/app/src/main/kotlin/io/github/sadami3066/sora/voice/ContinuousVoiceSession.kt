@@ -72,17 +72,17 @@ internal fun pcmBufferLevel(buffer: ByteArray): Float {
     return levelForDb(db)
 }
 
-internal class ContinuousVoiceSession(context: Context) {
+internal class ContinuousVoiceSession(context: Context) : VoiceSession {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
 
     private var active: ActiveSession? = null
 
-    fun isAvailable(): Boolean = runCatching {
+    override fun isAvailable(): Boolean = runCatching {
         SpeechRecognizer.isRecognitionAvailable(appContext)
     }.getOrDefault(false)
 
-    fun start(languageTag: String): Flow<SpeechEvent> = callbackFlow {
+    override fun start(languageTag: String): Flow<SpeechEvent> = callbackFlow {
         if (!isAvailable()) {
             trySend(SpeechEvent.Failed(SpeechError.UNAVAILABLE, 0))
             close()
@@ -108,11 +108,11 @@ internal class ContinuousVoiceSession(context: Context) {
         }
     }.buffer(Channel.UNLIMITED)
 
-    fun stop() {
+    override fun stop() {
         main.post { active?.requestStop() }
     }
 
-    fun cancel() {
+    override fun cancel() {
         main.post { active?.cancelNow() }
     }
 

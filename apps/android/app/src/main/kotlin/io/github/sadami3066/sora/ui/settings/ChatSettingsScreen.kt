@@ -12,13 +12,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,9 +33,12 @@ import io.github.sadami3066.sora.data.CHAT_FONT_SCALE_MIN
 import io.github.sadami3066.sora.data.ProcessDetail
 import io.github.sadami3066.sora.data.SendWhileRunning
 import io.github.sadami3066.sora.data.UiPreferences
+import io.github.sadami3066.sora.data.CloudVoiceConfig
 import io.github.sadami3066.sora.data.UiToggle
+import io.github.sadami3066.sora.data.VoicePreferences
 import io.github.sadami3066.sora.data.normalizeChatFontScale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
@@ -42,6 +48,7 @@ import io.github.sadami3066.sora.design.DdRowDivider
 import io.github.sadami3066.sora.design.DdSlider
 import io.github.sadami3066.sora.design.DdSpacing
 import io.github.sadami3066.sora.design.DdSwitch
+import io.github.sadami3066.sora.design.DdTextField
 import io.github.sadami3066.sora.design.DdType
 import io.github.sadami3066.sora.design.LocalDdRowHorizontalPadding
 import io.github.sadami3066.sora.design.soraColors
@@ -61,6 +68,12 @@ fun ChatSettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = soraColors()
+    val context = LocalContext.current
+    val voiceStore = remember(context) { VoicePreferences(context) }
+    val scope = rememberCoroutineScope()
+    val cloudEnabled by voiceStore.cloudEnabled.collectAsState(initial = false)
+    val cloudConfig by voiceStore.cloudConfig.collectAsState(initial = CloudVoiceConfig())
+    var keyDraft by remember { mutableStateOf("") }
     DdPageScaffold(
         topBar = {
             DdIconButton(
@@ -117,6 +130,70 @@ fun ChatSettingsScreen(
                     title = R.string.voice_setting_auto_speak,
                     checked = voiceAutoSpeak,
                     onCheckedChange = onVoiceAutoSpeakChange,
+                )
+                DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                SwitchRow(
+                    title = R.string.voice_cloud_enabled,
+                    checked = cloudEnabled,
+                    onCheckedChange = { enabled -> scope.launch { voiceStore.setCloudEnabled(enabled) } },
+                )
+            }
+            if (cloudEnabled) {
+                Spacer(Modifier.height(DdSpacing.Lg))
+                DdGroupCard {
+                    Text(
+                        text = stringResource(R.string.voice_cloud_key_title),
+                        style = DdType.label,
+                        color = colors.ink,
+                        modifier = Modifier.padding(
+                            start = DdSpacing.RowHorizontal,
+                            end = DdSpacing.RowHorizontal,
+                            top = DdSpacing.Md,
+                        ),
+                    )
+                    DdTextField(
+                        value = keyDraft,
+                        onValueChange = { keyDraft = it },
+                        placeholder = stringResource(
+                            if (cloudConfig.apiKey.isBlank()) {
+                                R.string.voice_cloud_key_hint
+                            } else {
+                                R.string.voice_cloud_key_saved
+                            },
+                        ),
+                        modifier = Modifier.padding(
+                            start = DdSpacing.RowHorizontal,
+                            end = DdSpacing.RowHorizontal,
+                            top = DdSpacing.Sm,
+                            bottom = DdSpacing.Md,
+                        ),
+                        onDone = {
+                            if (keyDraft.isNotBlank()) {
+                                val value = keyDraft
+                                keyDraft = ""
+                                scope.launch { voiceStore.setCloudApiKey(value) }
+                            }
+                        },
+                        testTag = "voice_cloud_key",
+                    )
+                    DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                    DdListRow(
+                        title = stringResource(R.string.voice_cloud_key_save),
+                        onClick = {
+                            if (keyDraft.isNotBlank()) {
+                                val value = keyDraft
+                                keyDraft = ""
+                                scope.launch { voiceStore.setCloudApiKey(value) }
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(DdSpacing.Md))
+                Text(
+                    text = stringResource(R.string.voice_cloud_key_note),
+                    style = DdType.bodySmall,
+                    color = colors.ink.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = DdSpacing.RowHorizontal),
                 )
             }
             Spacer(Modifier.height(DdSpacing.Huge))

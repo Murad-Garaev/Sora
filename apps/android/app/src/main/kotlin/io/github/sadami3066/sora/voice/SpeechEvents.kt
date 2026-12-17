@@ -27,6 +27,7 @@ internal enum class SpeechError {
     CANNOT_CHECK_SUPPORT,
     CANNOT_LISTEN_TO_DOWNLOAD,
     UNAVAILABLE,
+    CONFIGURATION,
     UNKNOWN,
 }
 

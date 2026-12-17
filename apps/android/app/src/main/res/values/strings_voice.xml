@@ -10,6 +10,13 @@
     <string name="voice_error_unavailable">此设备不支持语音识别</string>
     <string name="voice_error_generic">语音识别失败，请重试</string>
     <string name="voice_setting_auto_speak">自动朗读回答</string>
+    <string name="voice_error_cloud_config">请检查识别密钥</string>
+    <string name="voice_cloud_enabled">云端语音识别</string>
+    <string name="voice_cloud_key_title">识别密钥</string>
+    <string name="voice_cloud_key_hint">gsk_...</string>
+    <string name="voice_cloud_key_saved">密钥已保存</string>
+    <string name="voice_cloud_key_save">保存密钥</string>
+    <string name="voice_cloud_key_note">录音只在听写时发送到 Groq，密钥保存在本机。</string>
     <string name="voice_bar_cancel">取消语音输入</string>
     <string name="voice_bar_stop">停止并填入</string>
     <string name="voice_bar_send">停止并发送</string>

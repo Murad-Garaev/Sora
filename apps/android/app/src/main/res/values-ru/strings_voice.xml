@@ -10,6 +10,13 @@
     <string name="voice_error_unavailable">Распознавание речи недоступно на этом устройстве</string>
     <string name="voice_error_generic">Не удалось распознать речь, попробуйте ещё раз</string>
     <string name="voice_setting_auto_speak">Читать ответы вслух</string>
+    <string name="voice_error_cloud_config">Проверьте ключ распознавания</string>
+    <string name="voice_cloud_enabled">Облачное распознавание речи</string>
+    <string name="voice_cloud_key_title">Ключ распознавания</string>
+    <string name="voice_cloud_key_hint">gsk_...</string>
+    <string name="voice_cloud_key_saved">Ключ сохранён</string>
+    <string name="voice_cloud_key_save">Сохранить ключ</string>
+    <string name="voice_cloud_key_note">Звук уходит на Groq только во время диктовки, ключ хранится на телефоне.</string>
     <string name="voice_bar_cancel">Отменить голосовой ввод</string>
     <string name="voice_bar_stop">Остановить и вставить</string>
     <string name="voice_bar_send">Остановить и отправить</string>

@@ -10,6 +10,13 @@
     <string name="voice_error_unavailable">Speech recognition is not available on this device</string>
     <string name="voice_error_generic">Speech recognition failed, please try again</string>
     <string name="voice_setting_auto_speak">Read answers aloud</string>
+    <string name="voice_error_cloud_config">Check the recognition key</string>
+    <string name="voice_cloud_enabled">Cloud speech recognition</string>
+    <string name="voice_cloud_key_title">Recognition key</string>
+    <string name="voice_cloud_key_hint">gsk_...</string>
+    <string name="voice_cloud_key_saved">Key is saved</string>
+    <string name="voice_cloud_key_save">Save key</string>
+    <string name="voice_cloud_key_note">Audio goes to Groq only while dictating; the key stays on this device.</string>
     <string name="voice_bar_cancel">Cancel voice input</string>
     <string name="voice_bar_stop">Stop and insert</string>
     <string name="voice_bar_send">Stop and send</string>

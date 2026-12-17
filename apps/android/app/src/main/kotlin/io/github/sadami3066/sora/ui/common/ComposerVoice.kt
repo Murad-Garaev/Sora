@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,7 +27,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.sadami3066.sora.R
 import io.github.sadami3066.sora.data.AppLanguage
+import io.github.sadami3066.sora.data.CloudVoiceConfig
+import io.github.sadami3066.sora.data.VoicePreferences
+import io.github.sadami3066.sora.voice.CloudVoiceSession
 import io.github.sadami3066.sora.voice.ContinuousVoiceSession
+import io.github.sadami3066.sora.voice.VoiceSession
 import io.github.sadami3066.sora.voice.hasDefaultRecognitionService
 import io.github.sadami3066.sora.voice.systemVoiceIntent
 import io.github.sadami3066.sora.voice.systemVoiceText
@@ -71,8 +76,16 @@ internal fun rememberComposerVoice(
     val context = LocalContext.current
     val activity = remember(context) { context.findVoiceActivity() }
     val scope = rememberCoroutineScope()
-    val session = remember(context) { ContinuousVoiceSession(context) }
-    val usesSystemVoice = remember(context) { !hasDefaultRecognitionService(context) }
+    val voicePreferences = remember(context) { VoicePreferences(context) }
+    val cloudEnabled by voicePreferences.cloudEnabled.collectAsState(initial = false)
+    val cloudConfig by voicePreferences.cloudConfig.collectAsState(initial = CloudVoiceConfig())
+    val useCloudVoice = cloudEnabled && cloudConfig.usable
+    val session: VoiceSession = remember(context, useCloudVoice, cloudConfig) {
+        if (useCloudVoice) CloudVoiceSession(context, cloudConfig) else ContinuousVoiceSession(context)
+    }
+    val usesSystemVoice = remember(context, useCloudVoice) {
+        !useCloudVoice && !hasDefaultRecognitionService(context)
+    }
     val currentLanguage by rememberUpdatedState(language)
     val commit by rememberUpdatedState(onCommit)
     val sendRequested by rememberUpdatedState(onSendRequested)
@@ -141,7 +154,7 @@ internal fun rememberComposerVoice(
 
                     is SpeechEvent.Failed -> {
                         failure = event.error
-                        if (usesSystemVoice || event.error == SpeechError.UNAVAILABLE) launchSystemVoice()
+                        if (usesSystemVoice) launchSystemVoice()
                     }
                     SpeechEvent.Timeout -> failure = SpeechError.SPEECH_TIMEOUT
                 }
@@ -259,6 +272,7 @@ internal fun voiceFailureText(error: SpeechError): String = when (error) {
     SpeechError.CANNOT_LISTEN_TO_DOWNLOAD,
     -> stringResource(R.string.voice_error_unavailable)
 
+    SpeechError.CONFIGURATION -> stringResource(R.string.voice_error_cloud_config)
     SpeechError.NO_MATCH -> stringResource(R.string.voice_error_no_match)
     SpeechError.SPEECH_TIMEOUT -> stringResource(R.string.voice_error_timeout)
     SpeechError.NETWORK, SpeechError.NETWORK_TIMEOUT -> stringResource(R.string.voice_error_network)
