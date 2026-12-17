@@ -38,6 +38,21 @@ import org.json.JSONObject
  * Голосовой ввод через облачное распознавание (по умолчанию Groq Whisper).
  * Нужен там, где в системе нет движка распознавания русского языка.
  */
+/** Проверка ключа: возвращает HTTP-код ответа или null, если связи нет. */
+internal fun probeCloudVoiceKey(config: CloudVoiceConfig): Int? {
+    if (!config.usable) return null
+    val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+    val request = Request.Builder()
+        .url(config.baseUrl.trimEnd('/') + "/models")
+        .header("Authorization", "Bearer " + config.apiKey)
+        .get()
+        .build()
+    return runCatching { client.newCall(request).execute().use { it.code } }.getOrNull()
+}
+
 internal class CloudVoiceSession(
     context: Context,
     private val config: CloudVoiceConfig,
@@ -189,11 +204,28 @@ internal class CloudVoiceSession(
     }
 
     private fun transcribe(wav: ByteArray, languageTag: String): Result<String> = runCatching {
+        try {
+            requestTranscript(wav, languageTag, config.model)
+        } catch (error: CloudHttpException) {
+            // Провайдер мог переименовать модель: пробуем базовую.
+            if (error.code == 400 || error.code == 404) {
+                requestTranscript(wav, languageTag, FALLBACK_MODEL)
+            } else {
+                throw error
+            }
+        }
+    }
+
+    private fun requestTranscript(
+        wav: ByteArray,
+        languageTag: String,
+        model: String,
+    ): String {
         val url = config.baseUrl.trimEnd('/') + "/audio/transcriptions"
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("file", "audio.wav", wav.toRequestBody("audio/wav".toMediaType()))
-            .addFormDataPart("model", config.model)
+            .addFormDataPart("model", model)
             .addFormDataPart("language", languageCode(languageTag))
             .addFormDataPart("response_format", "json")
             .addFormDataPart("temperature", "0")
@@ -278,5 +310,6 @@ internal class CloudVoiceSession(
 
     private companion object {
         const val SAMPLE_RATE = 16000
+        const val FALLBACK_MODEL = "whisper-large-v3"
     }
 }

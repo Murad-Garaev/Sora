@@ -1,4 +1,5 @@
 <resources>
+    <color name="ic_launcher_nm_background">#000000</color>
     <color name="pi_icon_background">#FFFFFF</color>
     <color name="pi_paper">#09090B</color>
 </resources>

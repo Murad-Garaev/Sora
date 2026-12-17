@@ -17,6 +17,13 @@
     <string name="voice_cloud_key_saved">密钥已保存</string>
     <string name="voice_cloud_key_save">保存密钥</string>
     <string name="voice_cloud_key_note">录音只在听写时发送到 Groq，密钥保存在本机。</string>
+    <string name="voice_cloud_key_saved_mask">已保存：%1$s</string>
+    <string name="voice_cloud_check">检查密钥</string>
+    <string name="voice_cloud_check_checking">检查中…</string>
+    <string name="voice_cloud_check_ok">密钥可用，语音识别已就绪</string>
+    <string name="voice_cloud_check_bad">密钥未被接受，请确认已完整复制</string>
+    <string name="voice_cloud_check_network">无法连接语音识别服务</string>
+    <string name="voice_cloud_check_http">服务返回代码 %1$d</string>
     <string name="voice_bar_cancel">取消语音输入</string>
     <string name="voice_bar_stop">停止并填入</string>
     <string name="voice_bar_send">停止并发送</string>

@@ -17,6 +17,13 @@
     <string name="voice_cloud_key_saved">Key is saved</string>
     <string name="voice_cloud_key_save">Save key</string>
     <string name="voice_cloud_key_note">Audio goes to Groq only while dictating; the key stays on this device.</string>
+    <string name="voice_cloud_key_saved_mask">Saved: %1$s</string>
+    <string name="voice_cloud_check">Check key</string>
+    <string name="voice_cloud_check_checking">Checking…</string>
+    <string name="voice_cloud_check_ok">Key works, speech recognition is ready</string>
+    <string name="voice_cloud_check_bad">Key was not accepted; make sure it was copied fully</string>
+    <string name="voice_cloud_check_network">Cannot reach the speech service</string>
+    <string name="voice_cloud_check_http">Service replied with code %1$d</string>
     <string name="voice_bar_cancel">Cancel voice input</string>
     <string name="voice_bar_stop">Stop and insert</string>
     <string name="voice_bar_send">Stop and send</string>

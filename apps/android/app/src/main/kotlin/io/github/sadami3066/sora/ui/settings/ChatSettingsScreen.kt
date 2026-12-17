@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import io.github.sadami3066.sora.voice.probeCloudVoiceKey
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,7 +39,9 @@ import io.github.sadami3066.sora.data.UiToggle
 import io.github.sadami3066.sora.data.VoicePreferences
 import io.github.sadami3066.sora.data.normalizeChatFontScale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.sadami3066.sora.design.DdGroupCard
 import io.github.sadami3066.sora.design.DdIconButton
 import io.github.sadami3066.sora.design.DdIcons
@@ -74,6 +77,8 @@ fun ChatSettingsScreen(
     val cloudEnabled by voiceStore.cloudEnabled.collectAsState(initial = false)
     val cloudConfig by voiceStore.cloudConfig.collectAsState(initial = CloudVoiceConfig())
     var keyDraft by remember { mutableStateOf("") }
+    var keyCheck by remember { mutableStateOf<CloudKeyCheck?>(null) }
+    var keyCheckCode by remember { mutableStateOf<Int?>(null) }
     DdPageScaffold(
         topBar = {
             DdIconButton(
@@ -151,6 +156,17 @@ fun ChatSettingsScreen(
                             top = DdSpacing.Md,
                         ),
                     )
+                    if (cloudConfig.apiKey.isNotBlank()) {
+                        Text(
+                            text = stringResource(
+                                R.string.voice_cloud_key_saved_mask,
+                                maskKey(cloudConfig.apiKey),
+                            ),
+                            style = DdType.bodySmall,
+                            color = colors.ink.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = DdSpacing.RowHorizontal),
+                        )
+                    }
                     DdTextField(
                         value = keyDraft,
                         onValueChange = { keyDraft = it },
@@ -183,10 +199,63 @@ fun ChatSettingsScreen(
                             if (keyDraft.isNotBlank()) {
                                 val value = keyDraft
                                 keyDraft = ""
+                                keyCheck = null
                                 scope.launch { voiceStore.setCloudApiKey(value) }
                             }
                         },
                     )
+                    DdRowDivider(leadingInset = DdSpacing.RowHorizontal)
+                    DdListRow(
+                        title = stringResource(R.string.voice_cloud_check),
+                        onClick = {
+                            if (cloudConfig.usable) {
+                                keyCheck = CloudKeyCheck.CHECKING
+                                scope.launch {
+                                    val code = withContext(Dispatchers.IO) {
+                                        probeCloudVoiceKey(cloudConfig)
+                                    }
+                                    keyCheckCode = code
+                                    keyCheck = when (code) {
+                                        200 -> CloudKeyCheck.OK
+                                        401, 403 -> CloudKeyCheck.UNAUTHORIZED
+                                        null -> CloudKeyCheck.NETWORK
+                                        else -> CloudKeyCheck.OTHER
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+                when (keyCheck) {
+                    CloudKeyCheck.CHECKING -> CloudStatusText(
+                        text = stringResource(R.string.voice_cloud_check_checking),
+                        colors = colors,
+                    )
+
+                    CloudKeyCheck.OK -> CloudStatusText(
+                        text = stringResource(R.string.voice_cloud_check_ok),
+                        colors = colors,
+                    )
+
+                    CloudKeyCheck.UNAUTHORIZED -> CloudStatusText(
+                        text = stringResource(R.string.voice_cloud_check_bad),
+                        colors = colors,
+                    )
+
+                    CloudKeyCheck.NETWORK -> CloudStatusText(
+                        text = stringResource(R.string.voice_cloud_check_network),
+                        colors = colors,
+                    )
+
+                    CloudKeyCheck.OTHER -> CloudStatusText(
+                        text = stringResource(
+                            R.string.voice_cloud_check_http,
+                            keyCheckCode ?: 0,
+                        ),
+                        colors = colors,
+                    )
+
+                    null -> Unit
                 }
                 Spacer(Modifier.height(DdSpacing.Md))
                 Text(
@@ -199,6 +268,27 @@ fun ChatSettingsScreen(
             Spacer(Modifier.height(DdSpacing.Huge))
         }
     }
+}
+
+private enum class CloudKeyCheck { CHECKING, OK, UNAUTHORIZED, NETWORK, OTHER }
+
+private fun maskKey(key: String): String {
+    if (key.length <= 8) return key
+    return key.take(4) + "…" + key.takeLast(4)
+}
+
+@Composable
+private fun CloudStatusText(
+    text: String,
+    colors: io.github.sadami3066.sora.design.SoraColors,
+) {
+    Spacer(Modifier.height(DdSpacing.Sm))
+    Text(
+        text = text,
+        style = DdType.bodySmall,
+        color = colors.ink.copy(alpha = 0.75f),
+        modifier = Modifier.padding(horizontal = DdSpacing.RowHorizontal),
+    )
 }
 
 @Composable
