@@ -235,7 +235,7 @@ internal class CloudVoiceSession(
             .header("Authorization", "Bearer " + config.apiKey)
             .post(body)
             .build()
-        http.newCall(request).execute().use { response ->
+        return http.newCall(request).execute().use { response ->
             val payload = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw CloudHttpException(response.code, payload)
