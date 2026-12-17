@@ -259,8 +259,8 @@
             android:name=".LauncherStar"
             android:enabled="true"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_star"
-            android:roundIcon="@mipmap/ic_launcher_star"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -272,8 +272,8 @@
             android:name=".LauncherCloud"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_cloud"
-            android:roundIcon="@mipmap/ic_launcher_cloud"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -285,8 +285,8 @@
             android:name=".LauncherStar2"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_star2"
-            android:roundIcon="@mipmap/ic_launcher_star2"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -298,8 +298,8 @@
             android:name=".LauncherCute"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_cute"
-            android:roundIcon="@mipmap/ic_launcher_cute"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -311,8 +311,8 @@
             android:name=".LauncherTerminal"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_terminal"
-            android:roundIcon="@mipmap/ic_launcher_terminal"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -324,8 +324,8 @@
             android:name=".LauncherBird"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_bird"
-            android:roundIcon="@mipmap/ic_launcher_bird"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -337,8 +337,8 @@
             android:name=".LauncherBalloon"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_balloon"
-            android:roundIcon="@mipmap/ic_launcher_balloon"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -350,8 +350,8 @@
             android:name=".LauncherEvil"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_evil"
-            android:roundIcon="@mipmap/ic_launcher_evil"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -363,8 +363,8 @@
             android:name=".LauncherLeaf"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_leaf"
-            android:roundIcon="@mipmap/ic_launcher_leaf"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -376,8 +376,8 @@
             android:name=".LauncherLunar"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_lunar"
-            android:roundIcon="@mipmap/ic_launcher_lunar"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -389,8 +389,8 @@
             android:name=".LauncherSolar"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_solar"
-            android:roundIcon="@mipmap/ic_launcher_solar"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -402,8 +402,8 @@
             android:name=".LauncherAurora"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_aurora"
-            android:roundIcon="@mipmap/ic_launcher_aurora"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -415,8 +415,8 @@
             android:name=".LauncherLightning"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_lightning"
-            android:roundIcon="@mipmap/ic_launcher_lightning"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -428,8 +428,8 @@
             android:name=".LauncherMeteor"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_meteor"
-            android:roundIcon="@mipmap/ic_launcher_meteor"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -441,8 +441,8 @@
             android:name=".LauncherRainbow"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_rainbow"
-            android:roundIcon="@mipmap/ic_launcher_rainbow"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -454,8 +454,8 @@
             android:name=".LauncherSnow"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_snow"
-            android:roundIcon="@mipmap/ic_launcher_snow"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
