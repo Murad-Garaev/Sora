@@ -194,7 +194,7 @@
             android:exported="true"
             android:theme="@style/Theme.Sora.AssistantOverlay"
             android:launchMode="singleInstance"
-            android:taskAffinity="io.github.sadami3066.sora.assist"
+            android:taskAffinity="com.milous.sora.assist"
             android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

@@ -26,7 +26,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "io.github.sadami3066.sora"
+        applicationId = "com.milous.sora"
         minSdk = 29
         targetSdk = 36
         versionCode = 104
