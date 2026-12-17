@@ -1,0 +1,38 @@
+<resources>
+    <string name="notification_channel_runtime">Состояние работы</string>
+    <string name="notification_channel_runtime_desc">Показывает, что текущая сессия думает или делает</string>
+    <string name="notification_channel_results">Завершение</string>
+    <string name="notification_channel_results_desc">Сообщает, когда сессия в фоне завершилась, остановилась или упала</string>
+    <string name="notification_channel_downloads">Инструменты разработчика</string>
+    <string name="notification_channel_downloads_desc">Показывает установку пакетов для разработчиков</string>
+
+    <string name="notification_service_idle">Фоновая служба готова</string>
+    <string name="notification_service_remote_standby">Жду удалённые устройства</string>
+    <string name="notification_sessions_running">Активных сессий: %1$d</string>
+    <string name="notification_action_stop">Стоп</string>
+    <string name="notification_activity_thinking">Думаю…</string>
+    <string name="notification_activity_tool">Выполняю %1$s</string>
+    <string name="notification_activity_retrying">Повторяю (попытка %1$d)…</string>
+    <string name="notification_activity_compacting">Сжимаю контекст…</string>
+
+    <string name="notification_result_done">Ответ готов</string>
+    <string name="notification_result_stopped">Остановлено</string>
+    <string name="notification_result_failed">Ошибка: %1$s</string>
+    <string name="notification_interrupted_title">Незаконченные дела</string>
+    <string name="notification_interrupted_text">Прерваны незаконченные дела (вопросы или запуски): %1$d. Нажмите, чтобы открыть чат.</string>
+
+    <string name="notification_download_title">Инструменты разработчика</string>
+    <string name="notification_download_done">%1$s установлен</string>
+    <string name="notification_download_failed">Установка не удалась: %1$s</string>
+    <string name="notification_accessibility_lost_title">Служба спец. возможностей отключилась</string>
+    <string name="notification_accessibility_lost_text">Система отключила службу спец. возможностей. Она восстановится сама, когда приложение откроется с подключённой отладкой по Wi-Fi; если остаётся выключенной, выключите и включите Sora в «Специальных возможностях» или перезагрузите телефон.</string>
+    <string name="notification_channel_questions">Вопросы</string>
+    <string name="notification_channel_questions_desc">Фоновая сессия ждёт вашего ответа</string>
+    <string name="notification_question_title">%1$s · ждёт вас</string>
+    <string name="notification_question_action">Ответить</string>
+    <string name="notification_question_reply_action">Ответить</string>
+    <string name="notification_question_reply_hint">Введите ответ…</string>
+    <string name="notification_group_summary_title">Уведомлений от Sora: %1$d</string>
+    <string name="notification_wake_fallback_title">Запланированная задача ждёт</string>
+    <string name="notification_wake_fallback_text">Система запретила запуск в фоне. Нажмите, чтобы открыть Sora и продолжить.</string>
+</resources>

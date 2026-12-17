@@ -1,0 +1,63 @@
+<resources>
+    <string name="mcp_title">MCP</string>
+    <string name="mcp_back">Назад</string>
+    <string name="mcp_add">Добавить сервер</string>
+    <string name="mcp_empty_title">MCP-серверов пока нет</string>
+    <string name="mcp_import_title">Импорт JSON</string>
+    <string name="mcp_import_template" formatted="false">{\"mcpServers\":{\"name\":{\"type\":\"streamablehttp\",\"url\":\"https://...\",\"headers\":{\"Authorization\":\"Bearer ...\"}}}}</string>
+    <string name="mcp_import_error">Импорт не удался. Проверьте формат JSON и обязательные поля.</string>
+    <string name="mcp_import_save">Импортировать</string>
+    <string name="mcp_refresh">Обновить</string>
+    <string name="mcp_row_subtitle">%1$s · %2$s</string>
+    <string name="mcp_row_tools">Инструментов: %1$d</string>
+    <string name="mcp_status_ok">Подключён · инструментов: %1$d</string>
+    <string name="mcp_status_auth">Нужен вход</string>
+    <string name="mcp_status_failed">Подключение не удалось</string>
+    <string name="mcp_status_untested">Не проверялся</string>
+    <string name="mcp_status_disabled">Отключён</string>
+    <string name="mcp_status_unsupported">Не поддерживается на Android</string>
+
+    <string name="mcp_close">Закрыть</string>
+    <string name="mcp_save">Сохранить</string>
+    <string name="mcp_test">Проверить подключение</string>
+    <string name="mcp_test_failed">Подключение не удалось: %1$s</string>
+    <string name="mcp_editor_config_label">Настройки сервера</string>
+    <string name="mcp_json_badge">JSON</string>
+    <string name="mcp_json_valid">Корректный JSON</string>
+    <string name="mcp_json_invalid">Некорректный JSON</string>
+    <string name="mcp_json_invalid_line">Некорректный JSON: строка %1$d</string>
+    <string name="mcp_copy">Копировать</string>
+    <string name="mcp_copied">Скопировано</string>
+    <string name="mcp_save_changes">Сохранить изменения</string>
+    <string name="mcp_testing">Проверяю…</string>
+    <string name="mcp_saving">Сохраняю…</string>
+    <string name="mcp_delete">Удалить</string>
+    <string name="mcp_delete_title">Удалить MCP-сервер?</string>
+    <string name="mcp_delete_message">«%1$s» будет удалён навсегда.</string>
+    <string name="mcp_delete_confirm">Удалить</string>
+    <string name="mcp_cancel">Отмена</string>
+
+    <string name="mcp_oauth_label">Авторизация</string>
+    <string name="mcp_editor_auth_label">Авторизация аккаунта</string>
+    <string name="mcp_oauth_not_signed_in">Вход не выполнен</string>
+    <string name="mcp_oauth_login_action">Войти</string>
+    <string name="mcp_oauth_logout">Выйти</string>
+    <string name="mcp_oauth_signed_in">Вход выполнен</string>
+    <string name="mcp_oauth_waiting">Завершите вход в браузере, Sora вернётся автоматически</string>
+    <string name="mcp_oauth_open">Открыть браузер</string>
+    <string name="mcp_oauth_manual_hint">Возврата всё ещё нет? Вставьте полную ссылку из адресной строки браузера.</string>
+    <string name="mcp_oauth_manual_placeholder">http://127.0.0.1:…/callback?code=…</string>
+    <string name="mcp_oauth_manual_submit">Готово</string>
+    <string name="mcp_oauth_cancel">Отменить вход</string>
+    <string name="mcp_oauth_callback_invalid">Неверная ссылка возврата</string>
+    <string name="mcp_oauth_failed">Вход не удался: %1$s</string>
+
+    <string name="mcp_error_title">Что-то пошло не так</string>
+    <string name="mcp_error_not_found">Настройки сервера не найдены</string>
+    <string name="mcp_error_json_invalid">Неверная конфигурация JSON</string>
+    <string name="mcp_error_save_failed">Не удалось сохранить</string>
+    <string name="mcp_error_delete_failed">Не удалось удалить</string>
+    <string name="mcp_error_toggle_failed">Не удалось переключить</string>
+    <string name="mcp_error_load_failed">Не удалось прочитать настройки MCP</string>
+    <string name="mcp_search_placeholder">Поиск серверов</string>
+</resources>

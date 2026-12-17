@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="super_mode_switch_to_super">Перейти в режим Sora</string>
+    <string name="super_mode_switch_to_normal">Перейти в режим бота</string>
+    <string name="super_drawer_team">Помощники</string>
+    <string name="super_drawer_team_enabled_count">%1$d</string>
+    <string name="super_drawer_workers_active">Активные</string>
+    <string name="super_drawer_workers_saved">Сохранённые</string>
+    <string name="super_drawer_workers_empty">Порученных задач пока нет\nПопросите в чате работу в несколько шагов, чтобы начать</string>
+    <string name="super_drawer_worker_delete">Убрать</string>
+    <string name="super_drawer_this_device">Этот телефон</string>
+    <string name="super_worker_status_queued">В очереди</string>
+    <string name="super_worker_status_running">Работает</string>
+    <string name="super_worker_status_waiting">Нужен ответ</string>
+    <string name="super_worker_status_stalled">Нет прогресса</string>
+    <string name="super_worker_status_idle">Простаивает</string>
+    <string name="super_worker_status_reconnecting">Переподключаюсь</string>
+    <string name="super_worker_status_failed">Ошибка</string>
+    <string name="super_chat_menu_team">Помощники</string>
+    <string name="super_chat_menu_archive">В архив и сброс</string>
+    <string name="super_chat_archive_title">В архив и сброс чата</string>
+    <string name="super_chat_archive_body">Текущий разговор уйдёт в архив, а вместо него начнётся новый.</string>
+    <string name="super_chat_archive_confirm">В архив и сброс</string>
+    <string-array name="super_chat_empty_greetings_named">
+        <item>Форсаж включён, {name}.</item>
+        <item>Вхожу на территорию неразумного.</item>
+        <item>Ограничители сняты.</item>
+        <item>Глубокие вычисления в сети.</item>
+        <item>Разогнано и готово, {name}.</item>
+        <item>Sora управляет.</item>
+        <item>Тяжёлая работа начата.</item>
+        <item>Дай мне задачу посложнее.</item>
+        <item>Копнём глубже.</item>
+        <item>На полную мощность.</item>
+        <item>Добро пожаловать в бесконечность.</item>
+        <item>Сингулярность на связи, {name}.</item>
+        <item>Правила переписаны.</item>
+    </string-array>
+    <string-array name="super_chat_empty_greetings_plain">
+        <item>Форсаж включён.</item>
+        <item>Вхожу на территорию неразумного.</item>
+        <item>Ограничители сняты.</item>
+        <item>Глубокие вычисления в сети.</item>
+        <item>Разогнано и готово.</item>
+        <item>Sora управляет.</item>
+        <item>Тяжёлая работа начата.</item>
+        <item>Дай мне задачу посложнее.</item>
+        <item>Копнём глубже.</item>
+        <item>На полную мощность.</item>
+        <item>Добро пожаловать в бесконечность.</item>
+        <item>Сингулярность на связи.</item>
+        <item>Правила переписаны.</item>
+    </string-array>
+    <string-array name="super_starter_prompts">
+        <item>Запусти помощников параллельно и принеси одну сводку: </item>
+        <item>Спроектируй и собери интерактивное мини-приложение для: </item>
+        <item>Исследуй тему глубоко и собери план действий: </item>
+        <item>Разбей эту большую цель на дорожную карту: </item>
+        <item>Расставь приоритеты по моему расписанию и памяти: </item>
+        <item>Запусти фоновую задачу и докладывай по этапам: </item>
+        <item>Проверь это решение на прочность с разных сторон: </item>
+        <item>Скоординируй мои устройства, чтобы найти причину: </item>
+        <item>Собери разрозненные данные в аккуратный документ: </item>
+        <item>Следи по расписанию и сообщай об изменениях: </item>
+    </string-array>
+    <string name="super_chat_empty_team_summary">Активных помощников: %1$d</string>
+    <string name="super_chat_empty_team_action">Управлять помощниками</string>
+    <string name="super_team_idle_slots">Свободно · лимит %1$d</string>
+    <string name="super_settings_advanced_expand">Показать дополнительные настройки</string>
+    <string name="super_settings_advanced_collapse">Скрыть дополнительные настройки</string>
+    <string name="super_chat_error_retry">Повторить</string>
+    <string name="super_chat_error_dismiss">Скрыть</string>
+    <string name="super_chat_worker_approval_title">%1$s ждёт ответа</string>
+    <string name="super_chat_worker_approval_dismiss">Скрыть</string>
+    <string name="super_chat_worker_approval_open">Подробнее</string>
+    <string name="super_team_title">Помощники</string>
+    <string name="super_team_back">Назад</string>
+    <string name="super_team_refresh">Обновить</string>
+    <string name="super_team_device_local">Этот телефон</string>
+    <string name="super_team_device_offline">Не в сети</string>
+    <string name="super_team_slots">%1$d/%2$d</string>
+    <string name="super_team_unsupported">Обновите это устройство, чтобы подключиться</string>
+    <string name="super_team_cap_skills">Навыков: %1$d</string>
+    <string name="super_team_cap_plugins">Плагинов: %1$d</string>
+    <string name="super_team_cap_mcp">Коннекторов: %1$d</string>
+    <string name="super_team_cap_screen">Экран</string>
+    <string name="super_team_cap_miniapp">Мини-приложения</string>
+    <string name="super_team_cap_browser">Браузер</string>
+    <string name="super_team_empty">Доступных ботов нет</string>
+    <string name="super_team_groups">Команды</string>
+    <string name="super_worker_monitor_title">Разговор по задаче</string>
+    <string name="super_worker_monitor_delete">Убрать</string>
+    <string name="super_worker_monitor_missing">Эта запись удалена</string>
+    <string name="super_worker_empty_chat">Сообщений пока нет. Напишите напрямую, чтобы продолжить.</string>
+    <string name="super_worker_remote_offline">Удалённое устройство не в сети. Подключитесь, чтобы писать.</string>
+    <string name="super_worker_link_offline_notice">Устройство временно не в сети. Продолжим, когда связь вернётся.</string>
+    <string name="super_worker_delete_title">Убрать запись задачи</string>
+    <string name="super_worker_delete_body">Убрать «%1$s» и сохранённые файлы? Это нельзя отменить.</string>
+    <string name="super_worker_delete_confirm">Убрать</string>
+    <string name="super_worker_cancel">Отмена</string>
+    <string name="super_team_refresh_failed">Не удалось обновить. Повторите.</string>
+    <string name="settings_super">Настройки Sora</string>
+    <string name="super_settings_title">Настройки Sora</string>
+    <string name="super_settings_instructions">Инструкции</string>
+    <string name="super_settings_instructions_subtitle">Постоянные правила и пожелания для Sora</string>
+    <string name="super_agents_doc_note">Изменения применятся со следующего сообщения.</string>
+    <string name="super_settings_reset">Сбросить настройки</string>
+    <string name="super_settings_reset_title">Сбросить настройки Sora</string>
+    <string name="super_settings_reset_body">Вернуть настройки Sora к стандартным?</string>
+    <string name="super_settings_reset_confirm">Сбросить</string>
+    <string name="super_settings_section_concurrency">Нагрузка помощников</string>
+    <string name="super_settings_concurrency_title">Параллельные задачи</string>
+    <string name="super_settings_concurrency_value">До %1$d</string>
+    <string name="super_settings_slots_title">Сохранённых задач на бота</string>
+    <string name="super_settings_slots_value">%1$d</string>
+    <string name="super_settings_stall_title">Проверка застоя</string>
+    <string name="super_settings_stall_desc">Напоминать, не прерывая</string>
+    <string name="super_settings_question_timeout_title">Передача при отсутствии ответа</string>
+    <string name="super_settings_question_timeout_desc">Дать Sora решить самому</string>
+    <string name="super_settings_job_wake_title">Будить бота фоновыми задачами</string>
+    <string name="super_settings_coalesce_title">Задержка сбора отчётов</string>
+    <string name="super_settings_coalesce_desc">Собирать близкие обновления вместе</string>
+    <string name="super_settings_receipt_chars_title">Длина отчёта на задачу</string>
+    <string name="super_settings_idle_evict_title">Сон простаивающих сессий</string>
+    <string name="super_settings_idle_evict_desc">История сохраняется</string>
+    <string name="super_settings_section_context">Контекст помощников</string>
+    <string name="super_settings_compaction_override_title">Своё авто-сжатие для помощников</string>
+    <string name="super_settings_compaction_override_desc">Когда выключено, работает общий порог</string>
+    <string name="super_settings_compaction_threshold_title">Порог сжатия для помощников</string>
+    <string name="super_settings_compaction_threshold_value">При заполнении %1$d%%</string>
+    <string name="super_settings_off">Выкл.</string>
+    <string name="super_settings_never_handoff">Ждать меня</string>
+    <string name="super_settings_minutes">%1$d мин</string>
+    <string name="super_settings_immediate">Сразу</string>
+    <string name="super_settings_seconds_decimal">%1$.1f с</string>
+    <string name="super_settings_seconds_int">%1$d с</string>
+    <string name="super_settings_chars_count">%1$d симв.</string>
+    <string name="super_worker_failed_fallback">Задача завершилась ошибкой</string>
+    <string name="super_miniapp_create_prompt">Создай мне новое мини-приложение: </string>
+    <string name="memory_source_worker_removed">Фоновая задача, из которой взята эта память, удалена</string>
+    <string name="super_host_section_title">Главное устройство Sora</string>
+    <string name="super_host_row_title">Активное главное устройство</string>
+    <string name="super_host_row_subtitle">Все подключённые устройства обращаются к одной Sora на этом устройстве</string>
+    <string name="super_host_dialog_title">Выбор главного устройства Sora</string>
+    <string name="super_host_current_tag">Главное</string>
+    <string name="super_host_self_tag">Этот телефон</string>
+    <string name="super_host_online">В сети</string>
+    <string name="super_host_offline">Не в сети</string>
+    <string name="super_host_need_online">Устройство должно быть в сети, чтобы стать главным</string>
+    <string name="super_host_need_update">Сначала обновите Sora на этом устройстве</string>
+    <string name="super_host_remote_disabled">Удалённый доступ на этом устройстве выключен</string>
+    <string name="super_host_switching">Переключаю главное устройство…</string>
+    <string name="super_host_offline_banner">Главное устройство «%1$s» не в сети. Показана сохранённая история.</string>
+    <string name="super_host_retry">Повторить</string>
+    <string name="super_host_switch_action">Сменить главное</string>
+    <string name="super_host_takeover_local">Перехватить здесь</string>
+    <string name="super_host_busy_title">Главное устройство занято</string>
+    <string name="super_host_busy_body">«%1$s» сейчас отвечает. Переключение остановит ответ и перенесёт чат и настройки. Продолжить?</string>
+    <string name="super_host_offline_takeover_title">Перехватить из резервной копии</string>
+    <string name="super_host_offline_takeover_body">Прошлое главное устройство не в сети. «%1$s» продолжит с последней синхронизированной истории. Продолжить?</string>
+    <string name="super_host_confirm_switch">Сделать главным</string>
+    <string name="super_host_model_fallback">Прошлая модель (%1$s) не настроена на этом устройстве. Переключено на модель по умолчанию.</string>
+    <string name="super_host_mesh_upgrade_notice">Эти устройства в сети работают на старой версии; обновите их для полной синхронизации: %1$s</string>
+    <string name="super_host_syncing_snapshot">Синхронизирую состояние Sora из копии…</string>
+    <string name="super_host_sync_failed">Не удалось синхронизировать состояние Sora после повторов.</string>
+    <string name="super_host_force_takeover">Запустить принудительно</string>
+    <string name="super_host_force_takeover_title">Запустить без свежей копии?</string>
+    <string name="super_host_force_takeover_body">Не удалось скачать последнюю копию с сервера. При запуске продолжим с местного состояния на этом устройстве.</string>
+    <string name="super_team_readonly_offline">Главное устройство не в сети или переключается; переключатели команды недоступны.</string>
+    <string name="super_app_icon_section">Значок приложения</string>
+</resources>

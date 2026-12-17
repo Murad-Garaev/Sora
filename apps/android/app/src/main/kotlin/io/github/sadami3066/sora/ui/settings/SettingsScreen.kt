@@ -624,6 +624,7 @@ private fun languageLabel(language: AppLanguage): String = stringResource(
         AppLanguage.SYSTEM -> R.string.settings_language_system
         AppLanguage.CHINESE -> R.string.settings_language_chinese
         AppLanguage.ENGLISH -> R.string.settings_language_english
+        AppLanguage.RUSSIAN -> R.string.settings_language_russian
     },
 )
 

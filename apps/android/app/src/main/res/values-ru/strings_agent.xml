@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_agent">Поведение агента</string>
+    <string name="agent_settings_title">Поведение агента</string>
+    <string name="agent_section_capabilities">Возможности</string>
+    <string name="agent_section_context">Контекст</string>
+    <string name="agent_compaction_threshold_title">Порог авто-сжатия</string>
+    <string name="agent_compaction_threshold_summary">Сжимать прошлые шаги в краткое содержание при заполнении контекста до этой доли</string>
+    <string name="agent_compaction_threshold_value">%1$d%%</string>
+    <string name="agent_metadata_title">Названия сессий</string>
+    <string name="agent_metadata_summary">Придумывать названия сессий быстрой моделью</string>
+    <string name="agent_metadata_auto">Авто</string>
+    <string name="agent_metadata_manual">Вручную</string>
+    <string name="agent_metadata_model">Модель для названий</string>
+    <string name="agent_metadata_model_pick">Выбрать модель</string>
+    <string name="agent_metadata_model_empty">Нет настроенных моделей. Сначала настройте провайдера</string>
+    <string name="agent_metadata_cancel">Отмена</string>
+    <string name="agent_web_search">Поиск в интернете</string>
+    <string name="agent_web_search_value">Настроить</string>
+    <string name="web_search_title">Поиск в интернете</string>
+    <string name="web_search_deepseek">DeepSeek</string>
+    <string name="web_search_exa">Exa</string>
+    <string name="web_search_tavily">Tavily</string>
+    <string name="web_search_brave">Brave</string>
+    <string name="web_search_serper">Serper</string>
+    <string name="web_search_configured">Настроено</string>
+    <string name="web_search_not_configured">Не настроено</string>
+    <string name="web_search_key_hint">Введите ключ</string>
+    <string name="web_search_clear">Очистить ключ</string>
+    <string name="web_search_save">Сохранить</string>
+    <string name="web_search_cancel">Отмена</string>
+</resources>

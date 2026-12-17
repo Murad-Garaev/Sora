@@ -1,0 +1,7 @@
+<resources>
+    <string name="search_back">Назад</string>
+    <string name="search_placeholder">Поиск по чатам</string>
+    <string name="search_clear">Очистить поиск</string>
+    <string name="search_empty">Чатов пока нет</string>
+    <string name="search_no_match">Ничего не найдено</string>
+</resources>

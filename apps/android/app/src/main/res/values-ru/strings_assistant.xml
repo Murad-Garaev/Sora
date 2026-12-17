@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_overlay_title">Sora</string>
+    <string name="assistant_overlay_input_hint">Спросите что угодно…</string>
+    <string name="assistant_overlay_send">Отправить</string>
+    <string name="assistant_overlay_stop">Стоп</string>
+    <string name="assistant_overlay_mic">Голосовой ввод</string>
+    <string name="assistant_overlay_retry">Повторить</string>
+    <string name="assistant_overlay_copied">Скопировано</string>
+    <string name="assistant_overlay_error_send">Не удалось отправить. Попробуйте ещё раз.</string>
+    <string name="assistant_overlay_error_start">Не удалось запустить. Попробуйте ещё раз.</string>
+    <string name="assistant_overlay_error_switch">Не удалось переключить. Попробуйте ещё раз.</string>
+    <string name="assistant_overlay_error_mic">Для голоса нужен доступ к микрофону.</string>
+    <string name="assistant_overlay_voice_unavailable">Распознавание речи недоступно.</string>
+    <string name="assistant_overlay_error_capture_permission">Включите доступ к специальным возможностям, чтобы снимать текущий экран.</string>
+    <string name="assistant_overlay_error_capture_secure">Этот экран защищён, снять его нельзя.</string>
+    <string name="assistant_overlay_error_capture_rate_limited">Слишком много снимков подряд. Попробуйте ещё раз.</string>
+    <string name="assistant_overlay_error_capture_failed">Не удалось снять текущий экран. Попробуйте ещё раз.</string>
+    <string name="assistant_overlay_open_settings">Открыть настройки</string>
+    <string name="assistant_overlay_session">Чат</string>
+    <string name="assistant_overlay_workspace">Бот</string>
+    <string name="assistant_overlay_back">Назад</string>
+    <string name="assistant_overlay_fullscreen">Во весь экран</string>
+    <string name="assistant_overlay_switch_workspace">Сменить бота</string>
+    <string name="assistant_overlay_switcher_empty">Чатов пока нет</string>
+</resources>

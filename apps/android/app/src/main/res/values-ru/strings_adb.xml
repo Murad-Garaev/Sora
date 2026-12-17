@@ -1,0 +1,28 @@
+<resources>
+    <string name="adb_pairing_channel_name">Сопряжение отладки по Wi-Fi</string>
+    <string name="adb_pairing_channel_description">Введите код сопряжения из системной отладки по Wi-Fi</string>
+    <string name="adb_pairing_notification_title">Сопряжение отладки по Wi-Fi</string>
+    <string name="adb_pairing_notification_text">Откройте «Отладка по Wi-Fi» → «Сопряжение с устройством по коду», затем введите 6-значный код из уведомления или окна приложения.</string>
+    <string name="adb_pairing_reply_label">Код сопряжения</string>
+    <string name="adb_pairing_reply_action">Ввести код сопряжения</string>
+    <string name="adb_pairing_dialog_title">Сопряжение отладки по Wi-Fi</string>
+    <string name="adb_pairing_dialog_steps">Возьмите 6-значный код на системной странице сопряжения и введите его здесь.</string>
+    <string name="adb_pairing_dialog_code_placeholder">6-значный код сопряжения</string>
+    <string name="adb_pairing_dialog_cancel">Отмена</string>
+    <string name="adb_pairing_dialog_confirm">Начать сопряжение</string>
+    <string name="adb_pairing_dialog_waiting">Сопряжаюсь с системой…</string>
+    <string name="adb_pairing_progress_title">Сопряжение отладки по Wi-Fi</string>
+    <string name="adb_pairing_progress_text">Подключаю отладку по Wi-Fi…</string>
+    <string name="adb_pairing_success_title">Отладка по Wi-Fi подключена</string>
+    <string name="adb_pairing_success_text">Сопряжение прошло. Отладка по Wi-Fi подключена</string>
+    <string name="adb_pairing_failed_title">Не удалось сопрячь отладку по Wi-Fi</string>
+    <string name="adb_pairing_retry_action">Открыть настройки отладки по Wi-Fi</string>
+
+    <string name="adb_error_wireless_debugging_disabled">Отладка по Wi-Fi выключена. Сначала включите её в «Для разработчиков»</string>
+    <string name="adb_error_pairing_code_invalid">Неверный код сопряжения. Нужно 6 цифр</string>
+    <string name="adb_error_no_pairing_service">Служба сопряжения не найдена. Сначала откройте на системной странице «Сопряжение с устройством по коду»</string>
+    <string name="adb_error_pairing_failed">Сопряжение не удалось. Откройте страницу сопряжения заново, чтобы получить новый код</string>
+    <string name="adb_error_not_paired">Системная отладка по Wi-Fi ещё не доверяет Sora. Сопрягите заново</string>
+    <string name="adb_error_connect_failed">Не удалось подключиться к локальной отладке по Wi-Fi. Проверьте, что она включена</string>
+    <string name="adb_error_daemon_start_failed">Не удалось запустить службу ADB</string>
+</resources>

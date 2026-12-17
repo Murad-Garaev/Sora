@@ -1,0 +1,35 @@
+<resources>
+    <string name="miniapp_title">Мини-приложения</string>
+    <string name="miniapp_refresh">Обновить</string>
+    <string name="miniapp_new">Новое мини-приложение</string>
+    <string name="miniapp_empty_title">Мини-приложений пока нет</string>
+    <string name="miniapp_empty_hint">Нажмите +, чтобы создать, или попросите Sora собрать его в чате</string>
+    <string name="miniapp_invalid">Неверный формат</string>
+    <string name="miniapp_invalid_title">Не удалось прочитать мини-приложение</string>
+    <string name="miniapp_invalid_delete">Удалить</string>
+    <string name="miniapp_invalid_delete_title">Удалить это мини-приложение?</string>
+    <string name="miniapp_invalid_delete_message">«%1$s» будет удалено навсегда.</string>
+    <string name="miniapp_invalid_close">Закрыть</string>
+    <string name="miniapp_chat_card_created">Создано</string>
+    <string name="miniapp_reason_manifest_missing">Нет файла конфигурации</string>
+    <string name="miniapp_reason_manifest_unreadable">Не удалось прочитать файл конфигурации</string>
+    <string name="miniapp_reason_manifest_invalid">Неверный формат конфигурации</string>
+    <string name="miniapp_reason_entry_missing">Нет стартовой страницы</string>
+    <string name="miniapp_reason_id_mismatch">Имя папки не совпадает с конфигурацией</string>
+    <string name="miniapp_search_placeholder">Поиск мини-приложений</string>
+    <string name="miniapp_retry">Повторить</string>
+    <string name="miniapp_error_scan_failed">Не удалось выполнить поиск. Повторите.</string>
+    <string name="miniapp_error_delete_failed">Не удалось удалить. Повторите.</string>
+    <string name="miniapp_add_to_desktop">Добавить на главный экран</string>
+    <string name="miniapp_shortcut_exists">Этот ярлык уже есть на главном экране</string>
+    <string name="miniapp_shortcut_added">Добавлено на главный экран</string>
+    <string name="miniapp_shortcut_failed">Не удалось добавить. Разрешите «Ярлыки на главном экране» в настройках системы.</string>
+    <string name="miniapp_shortcut_unsupported">Этот рабочий стол не умеет добавлять ярлыки</string>
+    <string name="miniapp_shortcut_hint_title">Добавить ярлык</string>
+    <string name="miniapp_shortcut_hint_message">Если значок не появился, разрешите «Ярлыки на главном экране» в настройках системы и повторите.</string>
+    <string name="miniapp_shortcut_open_settings">Открыть настройки</string>
+    <string name="miniapp_missing">Это мини-приложение больше не существует</string>
+    <string name="miniapp_fullscreen_enter">Во весь экран</string>
+    <string name="miniapp_fullscreen_exit">Выйти из полноэкранного режима</string>
+    <string name="miniapp_notifications_channel">Напоминания мини-приложений</string>
+</resources>

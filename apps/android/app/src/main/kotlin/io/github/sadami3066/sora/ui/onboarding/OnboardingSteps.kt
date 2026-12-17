@@ -1078,6 +1078,7 @@ private fun languageLabel(language: AppLanguage): String = stringResource(
         AppLanguage.SYSTEM -> R.string.onboarding_language_system
         AppLanguage.CHINESE -> R.string.onboarding_language_chinese
         AppLanguage.ENGLISH -> R.string.onboarding_language_english
+        AppLanguage.RUSSIAN -> R.string.onboarding_language_russian
     },
 )
 

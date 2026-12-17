@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_history_load_earlier">Загрузить раньше</string>
+    <string name="chat_history_remaining">Ещё %1$d</string>
+    <string name="chat_history_nav">Навигация по сообщениям</string>
+</resources>

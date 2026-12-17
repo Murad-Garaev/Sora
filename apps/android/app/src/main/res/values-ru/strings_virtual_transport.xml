@@ -1,0 +1,18 @@
+<resources>
+    <string name="virtual_screen_result_started">Виртуальный экран запущен</string>
+    <string name="virtual_screen_result_starting">Виртуальный экран запускается</string>
+    <string name="virtual_screen_result_start_cancelled">Запуск виртуального экрана отменён</string>
+    <string name="virtual_screen_result_no_backend">Нужна отладка по Wi-Fi (ADB) или права Root</string>
+    <string name="virtual_screen_result_start_failed">Виртуальный экран не запустился: %1$s</string>
+
+    <string name="virtual_screen_failed_transport_lost">Связь с виртуальным экраном потеряна (%1$s); переподключаюсь…</string>
+    <string name="virtual_screen_failed_reconnect_retrying">Автопереподключение не удалось (%1$s); повторяю…</string>
+    <string name="virtual_screen_failed_reconnect_gave_up">Связь с виртуальным экраном потеряна (%1$s), автопереподключение не удалось; приложения на старом экране закрыты, запустите виртуальный экран заново</string>
+    <string name="virtual_screen_failed_reconnect_backend">Связь с виртуальным экраном потеряна, а отладка по Wi-Fi (ADB) или права Root стали недоступны; проверьте доступ и запустите виртуальный экран заново</string>
+    <string name="virtual_screen_rebuilt_notice">Виртуальный экран пересоздан; приложения на старом экране закрыты, запустите приложение на виртуальном экране заново и посмотрите на экран</string>
+
+    <string name="virtual_screen_reason_eof">соединение закрыто другой стороной</string>
+    <string name="virtual_screen_reason_heartbeat">нет ответа дольше таймаута</string>
+    <string name="virtual_screen_reason_frame_invalid">повреждён кадр</string>
+    <string name="virtual_screen_reason_io">ошибка ввода-вывода</string>
+</resources>

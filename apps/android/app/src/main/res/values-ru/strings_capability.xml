@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="screen_ops_service_label">Управление экраном</string>
+    <string name="screen_ops_service_description">Разрешить Sora читать текущий экран, нажимать, вводить текст, прокручивать и делать снимки экрана</string>
+</resources>

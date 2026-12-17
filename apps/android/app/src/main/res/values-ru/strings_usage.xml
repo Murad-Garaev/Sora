@@ -1,0 +1,18 @@
+<resources>
+    <string name="usage_title">Расход сессии</string>
+    <string name="usage_context">Заполнение контекста</string>
+    <string name="usage_context_value">~%1$s / %2$s</string>
+    <string name="usage_compact_threshold">История автоматически сжимается при %1$s</string>
+    <string name="usage_compact_now">Сжать контекст сейчас</string>
+    <string name="usage_input">Вход</string>
+    <string name="usage_output">Выход</string>
+    <string name="usage_cache">Кэш</string>
+    <string name="usage_cache_read">Чтение</string>
+    <string name="usage_cache_write">Запись</string>
+    <string name="usage_cost">Стоимость</string>
+    <string name="usage_cost_value">$%1$s</string>
+    <string name="usage_footnote">Примерный расход контекста и итоги сессии.</string>
+    <string name="usage_meter_percent">%1$d%%</string>
+    <string name="usage_meter_description">Заполнение контекста %1$d%%</string>
+    <string name="usage_cumulative">Итоги сессии</string>
+</resources>

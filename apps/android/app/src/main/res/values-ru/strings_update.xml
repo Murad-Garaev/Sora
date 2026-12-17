@@ -1,0 +1,26 @@
+<resources>
+    <string name="settings_update">Обновление приложения</string>
+    <string name="settings_update_available">Доступно %1$s</string>
+    <string name="update_current_version">Текущая версия %1$s</string>
+    <string name="update_checking">Проверяю обновления…</string>
+    <string name="update_up_to_date">Обновлений нет</string>
+    <string name="update_last_checked">Последняя проверка %1$s</string>
+    <string name="update_recheck">Проверить снова</string>
+    <string name="update_release_caption">Версия %1$s · %2$s</string>
+    <string name="update_size_mb">%1$d МБ</string>
+    <string name="update_download_install">Скачать и установить</string>
+    <string name="update_downloading">Скачиваю %1$d%%</string>
+    <string name="update_ready">Скачано, можно устанавливать</string>
+    <string name="update_install">Установить</string>
+    <string name="update_permission_needed">Разрешите Sora устанавливать приложения</string>
+    <string name="update_open_permission">Разрешить</string>
+    <string name="update_error_network">Сервис обновлений недоступен. Проверьте сеть и попробуйте снова.</string>
+    <string name="update_error_service">Данные об обновлении некорректны. Попробуйте позже.</string>
+    <string name="update_error_no_release">Сейчас обновлений нет</string>
+    <string name="update_error_download">Скачивание не удалось. Попробуйте снова.</string>
+    <string name="update_error_verify">Проверка пакета не прошла. Попробуйте снова.</string>
+    <string name="update_error_archive">Пакет не подходит к этой версии</string>
+    <string name="update_error_install">Не удалось открыть установщик</string>
+    <string name="update_retry">Повторить</string>
+    <string name="update_open_browser">Открыть в браузере</string>
+</resources>

@@ -1,0 +1,39 @@
+<resources>
+    <string name="workspace_settings_label">Настройки бота</string>
+    <string name="workspace_settings_back">Назад</string>
+    <string name="workspace_settings_agents_set">Задано</string>
+    <string name="workspace_settings_agents_unset">Не задано</string>
+    <string name="workspace_settings_loading">…</string>
+    <string name="workspace_settings_load_failed">Не загрузилось, нажмите, чтобы повторить</string>
+
+    <string name="workspace_directory_label">Папка файлов</string>
+    <string name="workspace_directory_private">Личное хранилище приложения</string>
+    <string name="workspace_directory_public">Общее хранилище</string>
+    <string name="workspace_directory_choose">Выбрать папку</string>
+    <string name="workspace_directory_permission">Нужен доступ ко всем файлам</string>
+    <string name="workspace_directory_invalid">Можно выбирать только папки в общем хранилище</string>
+
+    <string name="agents_doc_title">Инструкции</string>
+    <string name="agents_doc_default_file">Инструкции</string>
+    <string name="agents_doc_placeholder">Опишите, что должен делать этот бот…</string>
+    <string name="agents_doc_counter">%1$d симв.</string>
+    <string name="agents_doc_note">Сохраняется автоматически для новых сессий.</string>
+    <string name="agents_doc_delete">Удалить</string>
+    <string name="agents_doc_cancel">Отмена</string>
+    <string name="agents_doc_too_large">Текст больше 64 КБ.</string>
+    <string name="agents_doc_load_failed">Не удалось загрузить инструкции. Повторите.</string>
+    <string name="agents_doc_save_failed">Не удалось сохранить. Повторите.</string>
+    <string name="agents_doc_remote_saved">Инструкции сохранены</string>
+    <string name="agents_doc_delete_title">Удалить инструкции?</string>
+    <string name="agents_doc_delete_message">Инструкции бота будут удалены.</string>
+    <string name="agents_doc_delete_confirm">Удалить</string>
+    <string name="remote_capabilities_load_failed">Не удалось загрузить возможности. Повторите.</string>
+    <string name="remote_capabilities_save_failed">Не удалось сохранить. Повторите.</string>
+    <string name="bot_super_dispatch_enabled">Подключение к Sora</string>
+    <string name="bot_super_dispatch_desc">Разрешить Sora отправлять задачи напрямую этому боту</string>
+    <string name="bot_archives_view">Смотреть архивы</string>
+    <string name="bot_cwd_label">Рабочая папка</string>
+    <string name="bot_cwd_default">Песочница по умолчанию</string>
+    <string name="bot_cwd_reset">Сбросить на стандартную</string>
+    <string name="bot_cwd_remote_upgrade">Обновите другое устройство, чтобы выбирать папку</string>
+</resources>

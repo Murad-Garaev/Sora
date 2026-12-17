@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Sora RU</string>
+    <string name="relative_just_now">Только что</string>
+    <string name="relative_minutes">%1$d мин назад</string>
+    <string name="relative_hours">%1$d ч назад</string>
+    <string name="relative_yesterday">Вчера</string>
+    <string name="relative_days">%1$d дн назад</string>
+    <string name="list_separator">", "</string>
+</resources>

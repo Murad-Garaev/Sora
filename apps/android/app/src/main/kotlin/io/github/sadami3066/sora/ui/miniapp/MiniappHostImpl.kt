@@ -211,6 +211,7 @@ internal class MiniappHostImpl(
             language.isNullOrBlank() -> AppLanguage.SYSTEM
             language.startsWith("zh") -> AppLanguage.CHINESE
             language.startsWith("en") -> AppLanguage.ENGLISH
+            language.startsWith("ru") -> AppLanguage.RUSSIAN
             else -> AppLanguage.SYSTEM
         }
         speaker.speak(text, resolved)

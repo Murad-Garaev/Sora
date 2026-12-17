@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_process_detail_title">Детали работы</string>
+    <string name="chat_process_detail_detailed">Подробно</string>
+    <string name="chat_process_detail_compact">Кратко</string>
+    <string name="chat_process_tool_used">Использован инструмент %1$s</string>
+    <string name="chat_process_tool_image_preview">Просмотр картинки</string>
+    <string name="chat_process_tool_image_zoom">Нажмите, чтобы открыть полностью</string>
+    <string name="chat_process_tool_image_close">Закрыть просмотр</string>
+</resources>

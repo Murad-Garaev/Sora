@@ -1,0 +1,28 @@
+<resources>
+    <string name="skills_title">Навыки</string>
+    <string name="skills_back">Назад</string>
+    <string name="skills_install">Установить навык</string>
+    <string name="skills_empty_title">Навыков пока нет</string>
+    <string name="skills_manual">Инструкция</string>
+    <string name="skills_install_success">«%1$s» установлен</string>
+    <string name="skills_install_failed_title">Установка не удалась</string>
+    <string name="skills_error_title">Что-то пошло не так</string>
+    <string name="skills_install_too_large">Архив навыка должен быть меньше 32 МБ</string>
+    <string name="skills_install_unreadable">Не удалось прочитать выбранный файл</string>
+    <string name="skills_error_not_zip">Это не архив навыка (нужен .zip)</string>
+    <string name="skills_error_empty">Архив навыка пуст</string>
+    <string name="skills_error_no_skill">В архиве нет SKILL.md</string>
+    <string name="skills_error_multiple_skills">В архиве больше одного навыка</string>
+    <string name="skills_error_missing_description">В SKILL.md нет описания</string>
+    <string name="skills_error_unsafe_path">В архиве небезопасные пути</string>
+    <string name="skills_error_io">Не удалось прочитать или записать файлы</string>
+    <string name="skills_retry">Повторить</string>
+    <string name="skills_delete_title">Удалить навык</string>
+    <string name="skills_delete_message">«%1$s» будет удалён без возможности восстановления.</string>
+    <string name="skills_delete_confirm">Удалить</string>
+    <string name="skills_cancel">Отмена</string>
+    <string name="skills_close">Закрыть</string>
+    <string name="skills_detail_content">SKILL.md</string>
+    <string name="skills_detail_empty">Нет содержимого</string>
+    <string name="skills_search_placeholder">Поиск навыков</string>
+</resources>

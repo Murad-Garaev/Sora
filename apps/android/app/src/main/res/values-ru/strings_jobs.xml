@@ -1,0 +1,17 @@
+<resources>
+    <string name="jobs_title">Фоновые задачи</string>
+    <string name="jobs_empty_title">Фоновых задач нет</string>
+    <string name="jobs_status_running">Выполняется</string>
+    <string name="jobs_status_done">Готово</string>
+    <string name="jobs_status_failed">Ошибка</string>
+    <string name="jobs_status_killed">Остановлено</string>
+    <string name="jobs_status_interrupted">Прервано</string>
+    <string name="jobs_output">Вывод</string>
+    <string name="jobs_output_loading">Загрузка…</string>
+    <string name="jobs_output_empty">Нет вывода</string>
+    <string name="jobs_output_close">Закрыть</string>
+    <string name="jobs_kill">Остановить</string>
+    <string name="jobs_kill_confirm">Подтвердить</string>
+    <string name="jobs_clear_settled">Убрать завершённые</string>
+    <string name="jobs_meter_description">Фоновых задач: %1$d</string>
+</resources>

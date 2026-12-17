@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_open">Голосовой ввод</string>
+    <string name="voice_error_no_match">Не разобрал, повторите</string>
+    <string name="voice_error_timeout">Речь не распознана</string>
+    <string name="voice_error_permission">Для голосового ввода нужен доступ к микрофону</string>
+    <string name="voice_error_network">Сеть распознавания речи недоступна, проверьте соединение</string>
+    <string name="voice_error_busy">Распознавание речи занято, попробуйте позже</string>
+    <string name="voice_error_language">Распознавание речи не поддерживает текущий язык</string>
+    <string name="voice_error_unavailable">Распознавание речи недоступно на этом устройстве</string>
+    <string name="voice_error_generic">Не удалось распознать речь, попробуйте ещё раз</string>
+    <string name="voice_setting_auto_speak">Читать ответы вслух</string>
+    <string name="voice_bar_cancel">Отменить голосовой ввод</string>
+    <string name="voice_bar_stop">Остановить и вставить</string>
+    <string name="voice_bar_send">Остановить и отправить</string>
+</resources>

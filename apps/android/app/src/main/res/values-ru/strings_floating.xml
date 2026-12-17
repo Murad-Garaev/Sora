@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="floating_settings_title">Плавающее окно</string>
+    <string name="floating_settings_enable">Включить плавающее окно</string>
+    <string name="floating_settings_permission">Разрешение поверх других окон</string>
+    <string name="floating_settings_permission_granted">Разрешено</string>
+    <string name="floating_settings_permission_missing">Не разрешено</string>
+
+
+    <string name="floating_bubble_description">Sora</string>
+    <string name="floating_bubble_pending">Ожидает: %1$d</string>
+
+    <string name="floating_card_question">Нужен ответ</string>
+    <string name="floating_card_answer_in_overlay">Ответить в окне</string>
+    <string name="floating_card_more_questions">Вопросов: %1$d — ответьте в окне</string>
+    <string name="floating_card_delivery">Доставлено</string>
+    <string name="floating_card_delivery_count">Доставлено: %1$d</string>
+    <string name="floating_card_done">Ответ готов</string>
+    <string name="floating_card_stopped">Остановлено</string>
+    <string name="floating_card_failed">Ошибка: %1$s</string>
+    <string name="floating_card_dismiss">Скрыть</string>
+    <string name="floating_card_queue"> · %1$d</string>
+    <string name="floating_tracking_tool">Инструмент · %1$s</string>
+    <string name="floating_tracking_thinking">Думает · %1$s</string>
+
+    <string name="floating_panel_title">Sora</string>
+    <string name="floating_panel_close">Свернуть панель</string>
+    <string name="floating_panel_open_app">Открыть Sora</string>
+    <string name="floating_panel_remove_completed">Убрать завершённое</string>
+    <string name="floating_panel_running">В работе</string>
+    <string name="floating_panel_questions">Вопросы</string>
+    <string name="floating_panel_completed">Завершено</string>
+    <string name="floating_subscribe">Следить за сессией</string>
+    <string name="floating_unsubscribe">Перестать следить</string>
+    <string name="floating_preview_offline">Виртуальный экран выключен</string>
+    <string name="floating_preview_starting">Запускаю виртуальный экран…</string>
+    <string name="floating_preview_failed">Виртуальный экран не работает</string>
+    <string name="floating_preview_waiting">Жду кадры…</string>
+    <string name="floating_preview_auto_hint">Виртуальный экран запущен. Долго нажмите на Sora, чтобы показать или скрыть просмотр</string>
+    <string name="floating_panel_empty">Пока никакой активности</string>
+
+    <string name="floating_activity_thinking">Думаю…</string>
+    <string name="floating_activity_retrying">Повторяю (попытка %1$d)…</string>
+    <string name="floating_activity_compacting">Сжимаю контекст…</string>
+    <string name="floating_activity_tool">Выполняю %1$s</string>
+    <string name="floating_elapsed_seconds">%1$d с</string>
+    <string name="floating_elapsed_minutes">%1$d мин %2$d с</string>
+    <string name="floating_elapsed_hours">%1$d ч %2$d мин</string>
+</resources>

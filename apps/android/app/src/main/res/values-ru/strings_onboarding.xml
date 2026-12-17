@@ -1,0 +1,122 @@
+<resources>
+    <string name="onboarding_back">Назад</string>
+    <string name="onboarding_progress_description">Шаг %1$d из %2$d</string>
+
+    <string name="onboarding_primary_start">Начать</string>
+    <string name="onboarding_primary_continue">Продолжить</string>
+    <string name="onboarding_primary_connect">Подключить и продолжить</string>
+    <string name="onboarding_primary_done">Начать общение</string>
+    <string name="onboarding_skip">Настрою позже</string>
+    <string name="onboarding_later">Позже</string>
+
+    <string name="onboarding_welcome_title">Привет,\nя Sora.</string>
+    <string name="onboarding_welcome_lead">Твой помощник на каждый день.\nОт бытовых дел до новых идей.</string>
+    <string name="onboarding_welcome_note">Можно изменить в любой момент в настройках</string>
+
+    <string name="onboarding_account_title">Немного о тебе</string>
+    <string name="onboarding_account_subtitle">Скажи, как к тебе обращаться.</string>
+    <string name="onboarding_account_note">Это можно поменять в настройках в любой момент.</string>
+    <string name="onboarding_avatar_pick">Выбрать аватар</string>
+    <string name="onboarding_avatar_failed">Не удалось сохранить аватар.</string>
+    <string name="onboarding_nickname_label">Твоё имя</string>
+    <string name="onboarding_nickname_hint">Твоё имя (необязательно)</string>
+    <string name="onboarding_language_label">Язык</string>
+    <string name="onboarding_language_system">Как в системе</string>
+    <string name="onboarding_language_chinese">简体中文</string>
+    <string name="onboarding_language_english">English</string>
+    <string name="onboarding_language_russian">Русский</string>
+    <string name="onboarding_instruction_label">Предпочтения (необязательно)</string>
+
+    <string name="onboarding_bot_title">Назови бота</string>
+    <string name="onboarding_bot_subtitle">Дай основному боту имя и аватар. Их можно поменять в любой момент.</string>
+    <string name="onboarding_bot_name_label">Имя бота</string>
+    <string name="onboarding_bot_name_hint">Sora</string>
+    <string name="onboarding_bot_intro_label">Короткое описание (необязательно)</string>
+    <string name="onboarding_bot_intro_hint">Например: помогает с делами, кодом и поиском</string>
+    <string name="onboarding_bot_avatar_pick">Выбрать аватар</string>
+    <string name="onboarding_bot_avatar_remove">Обычный аватар</string>
+
+    <string name="onboarding_appearance_title">Оформление и чтение</string>
+    <string name="onboarding_appearance_subtitle">Выбери палитру и шрифт по вкусу.</string>
+
+    <string name="onboarding_web_search_title">Поиск в интернете (необязательно)</string>
+    <string name="onboarding_web_search_subtitle">Добавь ключ поискового сервиса для свежих результатов из сети.</string>
+
+    <string name="onboarding_mode_title">Режим и стиль чата</string>
+    <string name="onboarding_mode_subtitle">Выбери основной режим работы и стиль общения.</string>
+    <string name="onboarding_mode_section">Основной режим</string>
+    <string name="onboarding_mode_normal_title">Бот</string>
+    <string name="onboarding_mode_normal_body">Общайся напрямую с ботом: повседневные задачи и инструменты.</string>
+    <string name="onboarding_mode_super_title">Sora</string>
+    <string name="onboarding_mode_super_body">Управляй несколькими ботами и устройствами из одного чата.</string>
+    <string name="onboarding_chat_prefs_section">Общение</string>
+
+    <string name="onboarding_overlay_section">Плавающий кружок и запуск</string>
+    <string name="onboarding_floating_hint">Следить за задачами поверх других приложений</string>
+
+    <string name="onboarding_provider_title">Подключи модель</string>
+    <string name="onboarding_provider_section">Провайдер</string>
+    <string name="onboarding_provider_recommended">Рекомендуется</string>
+    <string name="onboarding_provider_deepseek_body">Быстро и недорого</string>
+    <string name="onboarding_provider_models">Моделей: %1$d</string>
+    <string name="onboarding_provider_choose_other">Выбрать другого провайдера</string>
+    <string name="onboarding_provider_api_key_label">API-ключ</string>
+    <string name="onboarding_provider_api_key_hint">Вставь свой API-ключ</string>
+    <string name="onboarding_provider_key_show">Показать API-ключ</string>
+    <string name="onboarding_provider_key_hide">Скрыть API-ключ</string>
+    <string name="onboarding_provider_key_saving">Сохраняю…</string>
+    <string name="onboarding_provider_key_saved">Сохранено</string>
+    <string name="onboarding_provider_key_failed">Не удалось сохранить. Попробуйте ещё раз.</string>
+    <string name="onboarding_provider_oauth_label">Способ входа</string>
+    <string name="onboarding_provider_oauth_login">Войти через браузер</string>
+    <string name="onboarding_provider_oauth_signing_in">Вхожу…</string>
+    <string name="onboarding_provider_oauth_signed_in">Вход выполнен</string>
+    <string name="onboarding_provider_oauth_sign_out">Выйти</string>
+    <string name="onboarding_provider_oauth_failed">Вход не удался. Попробуйте ещё раз.</string>
+    <string name="onboarding_provider_extra_config">Этому провайдеру нужна дополнительная настройка. Подключите его в «Настройки → Провайдеры».</string>
+    <string name="onboarding_provider_search">Поиск провайдеров</string>
+    <string name="onboarding_search_clear">Очистить</string>
+    <string name="onboarding_provider_no_result">Подходящих провайдеров нет</string>
+    <string name="onboarding_provider_sheet_title">Выбор провайдера</string>
+
+    <string name="onboarding_permissions_title">Уведомления и разрешения</string>
+    <string name="onboarding_permission_notification">Уведомления</string>
+    <string name="onboarding_permission_notification_hint">Ход задач и напоминания</string>
+    <string name="onboarding_permission_overlay">Плавающее окно</string>
+    <string name="onboarding_permission_overlay_hint">Открывать с любого экрана</string>
+    <string name="onboarding_permission_assistant">Системный ассистент</string>
+    <string name="onboarding_permission_assistant_hint">Запуск как ассистент по умолчанию</string>
+    <string name="onboarding_permission_shortcut">Ярлык на главном экране</string>
+    <string name="onboarding_permission_shortcut_hint">Добавить Sora на главный экран</string>
+    <string name="onboarding_permission_storage">Общее хранилище</string>
+    <string name="onboarding_permission_storage_hint">Читать файлы на телефоне</string>
+    <string name="onboarding_permission_calendar">Календарь</string>
+    <string name="onboarding_permission_calendar_hint">Читать и записывать расписание</string>
+    <string name="onboarding_permission_camera">Камера</string>
+    <string name="onboarding_permission_camera_hint">Делать фото для Sora</string>
+    <string name="onboarding_permission_microphone">Микрофон</string>
+    <string name="onboarding_permission_microphone_hint">Говорить вместо набора текста</string>
+    <string name="onboarding_permission_battery">Экономия батареи</string>
+    <string name="onboarding_permission_battery_hint">Не останавливать фоновые задачи</string>
+    <string name="onboarding_permission_granted">Вкл.</string>
+    <string name="onboarding_permission_missing">Выкл.</string>
+
+    <string name="onboarding_environment_title">Выбери окружение</string>
+    <string name="onboarding_environment_install_label">Рабочая среда</string>
+
+    <string name="onboarding_access_title">Доступ к системе</string>
+    <string name="onboarding_access_note">Это можно поменять позже в «Настройки → Доступ к системе».</string>
+    <string name="onboarding_access_local">Стандартный</string>
+    <string name="onboarding_access_local_body">Работает в изолированной среде без дополнительных разрешений.</string>
+    <string name="onboarding_access_adb">Отладка по Wi-Fi (ADB)</string>
+    <string name="onboarding_access_adb_body">Включите отладку по Wi-Fi и сопрягите устройство; можно доделать позже в «Настройки → Доступ к системе».</string>
+    <string name="onboarding_access_root">Root</string>
+    <string name="onboarding_access_root_body">Нужны права root; состояние подготовки — в «Настройки → Доступ к системе».</string>
+
+    <string name="personalization_avatar_title">Аватар</string>
+    <string name="personalization_avatar_empty">Используется, пока не задан</string>
+    <string name="personalization_avatar_change">Изменить</string>
+    <string name="personalization_avatar_remove">Удалить аватар</string>
+    <string name="personalization_avatar_pick">Выбрать аватар</string>
+    <string name="personalization_avatar_failed">Не удалось сохранить аватар</string>
+</resources>

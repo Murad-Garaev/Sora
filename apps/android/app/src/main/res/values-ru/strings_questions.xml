@@ -1,0 +1,15 @@
+<resources>
+    <string name="ask_progress">%1$d / %2$d</string>
+    <string name="ask_recommended">Рекомендуется</string>
+    <string name="ask_multi_hint">Выберите один или несколько</string>
+    <string name="ask_skip">Пропустить</string>
+    <string name="ask_previous">Назад</string>
+    <string name="ask_next">Далее</string>
+    <string name="ask_submit">Отправить</string>
+    <string name="ask_card_submitted">Отправлено, жду агента…</string>
+    <string name="ask_card_answered_count">Отвечено · вопросов: %1$d</string>
+    <string name="ask_card_skipped">Пропущено</string>
+    <string name="ask_card_custom_hint">Введите свой ответ</string>
+    <string name="ask_card_validation">Выберите вариант или введите ответ</string>
+    <string name="ask_card_question">Вопрос</string>
+</resources>

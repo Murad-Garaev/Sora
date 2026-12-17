@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_ux_process_running">Работаю</string>
+    <string name="assistant_ux_process_done">Готово</string>
+    <string name="assistant_process_worked_for">Готово · %1$s</string>
+    <string name="assistant_ux_process_failed">Ошибка</string>
+    <string name="assistant_process_thinking">Думаю</string>
+    <string name="assistant_process_calling_tool">Вызываю инструменты</string>
+    <string name="assistant_process_replying">Отвечаю</string>
+    <string name="assistant_ux_queue_remove">Убрать</string>
+    <string name="assistant_ux_queue_send">Отправить сейчас</string>
+    <string name="assistant_ux_queue_steer_hint">Попадёт после текущего шага</string>
+    <string name="assistant_ux_queue_follow_up_hint">Уйдёт после этого ответа</string>
+    <string name="assistant_send_queue">Очередь</string>
+    <string name="chat_message_copy">Копировать</string>
+    <string name="chat_message_share">Поделиться</string>
+    <string name="chat_message_share_failed">Не удалось поделиться</string>
+    <string name="chat_job_card_done">Фоновая задача завершена</string>
+    <string name="chat_job_card_failed">Фоновая задача завершилась ошибкой</string>
+</resources>

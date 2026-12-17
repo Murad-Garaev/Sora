@@ -1,0 +1,4 @@
+<resources>
+    <string name="cmd_palette_description">Список команд</string>
+    <string name="cmd_palette_title">Команды</string>
+</resources>

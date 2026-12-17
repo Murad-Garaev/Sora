@@ -1,0 +1,228 @@
+<resources>
+    <string name="assistant_action_copy">Копировать</string>
+    <string name="assistant_action_select_all">Выбрать всё</string>
+    <string name="assistant_action_speak">Прочитать вслух</string>
+    <string name="assistant_attach_add">Прикрепить файл</string>
+    <string name="assistant_attach_missing">Файл не найден</string>
+    <string name="assistant_attach_open">Открыть вложение</string>
+    <string name="assistant_attach_share">Поделиться файлом</string>
+    <string name="attach_pick_image">Фото</string>
+    <string name="attach_pick_file">Файл</string>
+    <string name="attach_take_photo">Камера</string>
+    <string name="camera_close">Закрыть</string>
+    <string name="camera_shutter">Сделать фото</string>
+    <string name="camera_switch_lens">Сменить камеру</string>
+    <string name="camera_permission_hint">Для съёмки нужен доступ к камере</string>
+    <string name="camera_open_settings">Открыть настройки</string>
+    <string name="camera_failed">Не удалось сделать фото</string>
+    <string name="camera_unavailable">Камера недоступна</string>
+    <string name="assistant_close">Закрыть</string>
+    <string name="assistant_remote_offline">Устройство не в сети; история доступна для чтения</string>
+    <string name="assistant_configure_hint">Модель не настроена</string>
+    <string name="assistant_configure_input">Сначала настройте модель в настройках</string>
+    <string name="assistant_copied">Скопировано</string>
+    <string name="assistant_elapsed_seconds">%1$d с</string>
+    <string name="assistant_elapsed_minutes_seconds">%1$d мин %2$d с</string>
+    <string name="assistant_elapsed_hours_minutes_seconds">%1$d ч %2$d мин %3$d с</string>
+    <string name="assistant_failed">Ошибка генерации</string>
+    <string name="assistant_greeting_morning_named">Доброе утро, {name}. Опережаем всех.</string>
+    <string name="assistant_greeting_morning_plain">Доброе утро. Опережаем всех.</string>
+    <string name="assistant_greeting_afternoon">Дневная частота поймана.</string>
+    <string name="assistant_greeting_evening">Ещё один рывок до заката?</string>
+    <string name="assistant_greeting_night_1">Темнеет. Не теряй концентрацию.</string>
+    <string name="assistant_greeting_night_2_named">Вечерний канал на связи, {name}.</string>
+    <string name="assistant_greeting_night_2_plain">Вечерний канал на связи.</string>
+    <string name="assistant_greeting_late_night_1_named">Ночная смена, {name}. Только ты и я.</string>
+    <string name="assistant_greeting_late_night_1_plain">Ночная смена. Только ты и я.</string>
+    <string name="assistant_greeting_late_night_2">Полуночные мысли?</string>
+    <string-array name="assistant_greetings_general_named">
+        <item>Снова на связи, {name}.</item>
+        <item>Дальше я сам.</item>
+        <item>Поехали, {name}.</item>
+        <item>Готов, когда ты готов.</item>
+        <item>Что строим сегодня?</item>
+        <item>Весь внимание.</item>
+        <item>Проснулся и готов, {name}.</item>
+        <item>Слышу тебя отлично.</item>
+        <item>Системы прогреты.</item>
+        <item>Синхронизирован, {name}.</item>
+        <item>На связи.</item>
+    </string-array>
+    <string-array name="assistant_greetings_general_plain">
+        <item>Снова на связи.</item>
+        <item>Дальше я сам.</item>
+        <item>Поехали.</item>
+        <item>Готов, когда ты готов.</item>
+        <item>Что строим сегодня?</item>
+        <item>Весь внимание.</item>
+        <item>Проснулся и готов.</item>
+        <item>Слышу тебя отлично.</item>
+        <item>Системы прогреты.</item>
+        <item>Синхронизирован.</item>
+        <item>На связи.</item>
+    </string-array>
+    <string name="assistant_hint">Чем помочь?</string>
+    <string name="assistant_home_prompt">С чего начнём?</string>
+    <string-array name="assistant_starter_prompts">
+        <item>Собери рабочее мини-приложение: </item>
+        <item>Следи за этим и сообщи, когда изменится: </item>
+        <item>Перепиши этот черновик чётко и по делу: </item>
+        <item>Проведи глубокое ревью этого кода: </item>
+        <item>Найди свежее по теме, без воды: </item>
+        <item>Автоматизируй этот процесс на моём телефоне: </item>
+        <item>Разбери этот план и найди слабые места: </item>
+        <item>Вытащи главное из этого файла: </item>
+        <item>Напиши ответ, который можно сразу отправить: </item>
+        <item>Сравни варианты и помоги выбрать: </item>
+        <item>Запомни это предпочтение для будущих задач: </item>
+        <item>Объясни это простыми словами: </item>
+    </string-array>
+    <string name="assistant_image_failed">Не удалось загрузить картинку</string>
+    <string name="assistant_jump_bottom">Вниз</string>
+    <string name="assistant_loading">Загрузка…</string>
+    <string name="assistant_menu">Открыть меню</string>
+    <string name="assistant_model_chip">Сменить модель, сейчас %1$s</string>
+    <string name="assistant_model_manage_providers">Управлять провайдерами</string>
+    <string name="assistant_model_sheet">Выбор модели</string>
+    <string name="assistant_remote_models_empty">На этом устройстве моделей нет</string>
+    <string name="assistant_model_unconfigured">Модель не настроена</string>
+    <string name="assistant_more">Ещё действия</string>
+    <string name="assistant_open_settings">Открыть настройки</string>
+    <string name="assistant_process">Процесс</string>
+    <string name="assistant_process_tool_group">Инструментов: %1$d</string>
+    <string name="assistant_quote">Цитата</string>
+    <string name="assistant_quote_remove">Убрать цитату</string>
+    <string name="assistant_reasoning">Размышления</string>
+    <string name="assistant_reasoning_compact">Размышления</string>
+    <string name="assistant_send">Отправить</string>
+    <string name="assistant_export_session">Экспорт чата</string>
+    <string name="assistant_export_done">Чат экспортирован</string>
+    <string name="assistant_export_failed">Экспорт не удался</string>
+    <string name="assistant_reload">Перезагрузить</string>
+    <string name="chat_reload_done">Сессия перезагружена</string>
+    <string name="chat_reload_failed">Перезагрузка не удалась</string>
+    <string name="chat_reload_busy">Сначала остановите ответ</string>
+    <string name="assistant_step_collapsed">Свернуто</string>
+    <string name="assistant_step_expanded">Развёрнуто</string>
+    <string name="assistant_stop">Стоп</string>
+    <string name="assistant_stopped">Остановлено</string>
+    <string name="assistant_thinking_max">Макс.</string>
+    <string name="assistant_thinking_high">Высокий</string>
+    <string name="assistant_thinking_xhigh">Очень высокий</string>
+    <string name="assistant_thinking_low">Низкий</string>
+    <string name="assistant_thinking_medium">Средний</string>
+    <string name="assistant_thinking_off">Выкл.</string>
+    <string name="assistant_thinking_sheet">Уровень размышлений</string>
+    <string name="assistant_tool_args">Аргументы</string>
+    <string name="assistant_tool_copy">Копировать вывод</string>
+    <string name="assistant_tool_done">Готово</string>
+    <string name="assistant_tool_failed">Ошибка</string>
+    <string name="assistant_tool_output">Вывод</string>
+    <string name="assistant_tool_running">Выполняется</string>
+    <string name="chat_status_thinking">Думаю</string>
+    <string name="chat_status_retrying_format">Повтор (%1$d)</string>
+    <string name="chat_status_compacting">Сжимаю контекст…</string>
+    <string name="chat_status_compaction_failed">Сжатие не удалось</string>
+    <string name="chat_status_running_tool_format">Выполняю %1$s</string>
+    <string name="chat_error_request_failed">Запрос не выполнен. Попробуйте ещё раз.</string>
+    <string name="chat_error_request_too_large">Запрос слишком большой — возможно, в чате много картинок. Сожмите их или начните новый чат.</string>
+    <string name="chat_error_runtime_start">Не удалось запустить среду выполнения</string>
+    <string name="chat_error_preparing">Готовлю сессию…</string>
+    <string name="chat_error_max_attachments">Не больше 20 вложений</string>
+    <string name="chat_error_attachment_too_large">Вложение больше 1 ГБ</string>
+    <string name="chat_error_attachment_failed">Не удалось добавить вложение</string>
+    <string name="chat_error_restoring">Восстанавливаю сессию…</string>
+    <string name="chat_error_session_not_ready">Сессия не готова</string>
+    <string name="chat_error_create_workspace">Не удалось создать бота</string>
+    <string name="chat_error_switch_model">Не удалось сменить модель</string>
+    <string name="chat_error_switch_thinking">Не удалось сменить уровень размышлений</string>
+    <string name="chat_error_open_conversation">Не удалось открыть разговор</string>
+    <string name="chat_error_new_chat">Не удалось начать новый чат</string>
+    <string name="chat_error_skill_missing">Навык не найден: %1$s</string>
+    <string name="chat_title_new">Новый чат</string>
+    <string name="chat_error_invalid_api_key">API-ключ неверный или истёк</string>
+    <string name="chat_error_rate_limited">Слишком много запросов. Попробуйте позже.</string>
+    <string name="chat_error_timeout">Время ожидания истекло. Проверьте сеть.</string>
+    <string name="chat_error_network">Сервис модели недоступен. Проверьте сеть.</string>
+    <string name="chat_error_invalid_tool_args">Модель вернула неверные аргументы инструмента. Попробуйте ещё раз.</string>
+    <string name="chat_error_service_unavailable">Сервис модели временно недоступен</string>
+    <string name="assistant_image_preview">Просмотр</string>
+    <string name="assistant_error_details_hide">Скрыть исходную ошибку</string>
+    <string name="assistant_error_details_show">Показать исходную ошибку</string>
+    <string name="assistant_plugin_message">От плагина</string>
+    <string name="assistant_reminder_label">Напоминание · %1$s</string>
+    <string name="assistant_reminders">Напоминания</string>
+    <string name="assistant_retry">Повторить</string>
+    <string name="chat_error_with_code">%1$s (%2$s)</string>
+    <string name="assistant_model_provider">Провайдер</string>
+    <string name="chat_error_insufficient_balance">Недостаточно средств. Пополните баланс и попробуйте снова.</string>
+    <string name="chat_error_model_unavailable">Модель недоступна. Выберите другую.</string>
+    <string name="chat_compact_none">Нет истории для сжатия</string>
+    <string name="chat_compact_busy">Нельзя сжимать, пока идёт ответ</string>
+    <string name="chat_compact_unavailable">Эту сессию нельзя сжать</string>
+    <string name="chat_compacting">Сжимаю контекст…</string>
+    <string name="chat_notice_compacted">Контекст сжат: %1$s → %2$s</string>
+    <string name="chat_notice_goal_round">Цель · раунд %1$d/%2$d</string>
+    <string name="chat_notice_goal_completed">Цель выполнена</string>
+    <string name="chat_notice_goal_blocked">Цель заблокирована</string>
+    <string name="chat_notice_interrupted_questions">Прерванные вопросы из прошлой сессии: %1$d. Ответить на них уже нельзя — скажите «продолжай»</string>
+    <string name="chat_notice_interrupted_run">Прерванные запуски из прошлой сессии: %1$d. Результат неизвестен — скажите «продолжай»</string>
+    <string name="chat_interrupted_card_title">Прошлая задача прервалась</string>
+    <string name="chat_interrupted_card_desc">Приложение неожиданно закрылось до завершения. Можно попросить ассистента проверить состояние и продолжить — или просто пропустить.</string>
+    <string name="chat_interrupted_card_resume">Проверить и продолжить</string>
+    <string name="chat_interrupted_card_resuming">Продолжаю…</string>
+    <string name="chat_interrupted_card_dismiss">Пропустить</string>
+    <string name="chat_notice_capabilities_changed">Инструменты и навыки обновлены</string>
+    <string name="chat_notice_capabilities_tools_added">+%1$d инструментов</string>
+    <string name="chat_notice_capabilities_tools_removed">−%1$d инструментов</string>
+    <string name="chat_notice_capabilities_skills_added">+%1$d навыков</string>
+    <string name="chat_notice_capabilities_skills_removed">−%1$d навыков</string>
+    <string name="chat_notice_capabilities_added_tools">Добавлены инструменты: %1$s</string>
+    <string name="chat_notice_capabilities_removed_tools">Убраны инструменты: %1$s</string>
+    <string name="chat_notice_capabilities_added_skills">Добавлены навыки: %1$s</string>
+    <string name="chat_notice_capabilities_removed_skills">Убраны навыки: %1$s</string>
+    <string name="chat_notice_capabilities_separator">", "</string>
+    <string name="chat_cmd_compact">Сжать контекст</string>
+    <string name="chat_cmd_compact_desc">Сжать прошлую историю и освободить контекст</string>
+    <string name="chat_cmd_goal">Цель</string>
+    <string name="chat_cmd_goal_desc">Создать долгую цель: /goal &lt;задача&gt;; пауза, продолжение и сброс — отдельными командами</string>
+    <string name="chat_cmd_unknown">Неизвестная команда: /%1$s</string>
+    <string name="chat_question_other">Другой разговор ждёт ответа</string>
+    <string name="chat_question_other_action">Ответить</string>
+    <string name="chat_cmd_goal_invalid">Цель не может быть пустой</string>
+    <string name="chat_notice_goal_round_unbounded">Цель · раунд %1$d</string>
+    <string name="assistant_send_steer">Отправить уточнение</string>
+    <string name="assistant_importing_image">Обрабатываю картинку…</string>
+    <string name="assistant_summary_compacted">Контекст сжат</string>
+    <string name="assistant_summary_branch">Сводка ветки</string>
+    <string name="assistant_summary_tokens">%1$s → %2$s токенов</string>
+    <string name="assistant_summary_tokens_before">%1$s токенов до</string>
+    <string name="chat_error_stop_before_command">Сначала остановите текущий ответ</string>
+    <string name="chat_error_insufficient_space">Не хватает места, чтобы добавить вложение</string>
+    <string name="chat_error_unsupported_image">Этот формат картинки не поддерживается</string>
+    <string name="chat_error_image_failed">Не удалось обработать картинку; отправляю файлом</string>
+    <string name="chat_error_session_missing">Сессия не существует или удалена</string>
+    <string name="chat_share_import_timeout">Импорт из «поделиться» не успел. Повторите.</string>
+    <string name="chat_font_size_title">Размер текста</string>
+    <string name="chat_font_size_value">%1$d%%</string>
+    <string name="chat_font_size_preview">Это пример текста; размер применяется к содержимому чата.</string>
+    <string name="assistant_todo_title">Задачи</string>
+    <string name="assistant_todo_progress">%1$d/%2$d</string>
+    <string name="assistant_todo_delete">Удалить</string>
+    <string name="chat_message_rewind">Отмотать и изменить</string>
+    <string name="chat_message_fork">Ветвить отсюда</string>
+    <string name="chat_rewind_done">Текст возвращён в поле ввода</string>
+    <string name="chat_rewind_failed">Не удалось отмотать сообщение</string>
+    <string name="chat_fork_suffix">Ветка</string>
+    <string name="chat_fork_done">Создана новая ветка чата</string>
+    <string name="chat_fork_failed">Не удалось создать ветку</string>
+    <string name="chat_structured_browser_comments">Комментарии страницы · %1$d</string>
+    <string name="chat_structured_goal_round">Раунд цели</string>
+    <string name="chat_structured_reminder">Напоминание по расписанию</string>
+    <string name="chat_structured_job">Обновление фоновой задачи</string>
+    <string name="bot_archive_viewer_banner">Просмотр архивной сессии (только чтение)</string>
+    <string name="bot_archive_viewer_exit">Вернуться к текущей</string>
+    <string name="bot_rewind_confirm_title">Отмотать до этого сообщения</string>
+    <string name="bot_rewind_confirm_body">Сообщения с этого места будут удалены, а ваш запрос вернётся в поле ввода. Отменить это нельзя.</string>
+    <string name="bot_rewind_confirm_action">Отмотать</string>
+</resources>

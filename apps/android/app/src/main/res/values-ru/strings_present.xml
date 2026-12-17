@@ -1,0 +1,17 @@
+<resources>
+    <string name="present_share">Поделиться</string>
+    <string name="present_open">Открыть</string>
+    <string name="present_miniapp">Мини-приложение</string>
+    <string name="present_fullscreen">Во весь экран</string>
+    <string name="present_failed">Не удалось показать</string>
+    <string name="present_tool_delivered">Доставлено: %1$d</string>
+    <string name="present_open_failed">Нет приложения для этого файла</string>
+    <string name="present_share_failed">Не удалось поделиться файлом</string>
+    <string name="present_card_unavailable">Эту карточку показать не удалось</string>
+    <string name="present_remote_loading">Загрузка…</string>
+    <string name="present_remote_download">Нажмите, чтобы загрузить</string>
+    <string name="present_remote_retry">Нажмите, чтобы повторить</string>
+    <string name="present_remote_unavailable">Файл недоступен</string>
+    <string name="present_remote_upgrade">Обновите другое устройство, чтобы просмотреть</string>
+    <string name="present_remote_miniapp_hint">Работает на %1$s</string>
+</resources>

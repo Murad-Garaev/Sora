@@ -1,0 +1,22 @@
+<resources>
+    <string name="miniapp_back">Назад</string>
+    <string name="miniapp_reload">Обновить</string>
+    <string name="miniapp_more">Ещё</string>
+    <string name="miniapp_rename">Переименовать</string>
+    <string name="miniapp_rename_title">Переименовать</string>
+    <string name="miniapp_rename_hint">Название</string>
+    <string name="miniapp_rename_save">Сохранить</string>
+    <string name="miniapp_delete">Удалить</string>
+    <string name="miniapp_delete_title">Удалить мини-приложение</string>
+    <string name="miniapp_delete_message">Удаление «%1$s» стирает его страницу и все данные без возможности восстановления.</string>
+    <string name="miniapp_delete_confirm">Удалить</string>
+    <string name="miniapp_cancel">Отмена</string>
+    <string name="miniapp_loading">Загрузка</string>
+    <string name="miniapp_page_failed">Ошибка страницы</string>
+    <string name="miniapp_page_retry">Повторить</string>
+    <string name="miniapp_webview_unsupported">WebView в этой системе не поддерживает мини-приложения</string>
+    <string name="miniapp_link_failed">Не удалось открыть ссылку</string>
+    <string name="miniapp_action_failed">Действие не выполнено</string>
+    <string name="miniapp_renderer_crashed">Отрисовщик страницы упал</string>
+    <string name="miniapp_http_error">HTTP %1$d</string>
+</resources>

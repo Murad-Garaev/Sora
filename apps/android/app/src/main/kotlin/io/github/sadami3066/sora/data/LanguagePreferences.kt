@@ -9,13 +9,15 @@ import java.util.Locale
 enum class AppLanguage(val tag: String) {
     SYSTEM("system"),
     CHINESE("zh"),
-    ENGLISH("en");
+    ENGLISH("en"),
+    RUSSIAN("ru");
 
     val locale: Locale?
         get() = when (this) {
             SYSTEM -> null
             CHINESE -> Locale.forLanguageTag("zh-CN")
             ENGLISH -> Locale.forLanguageTag("en")
+            RUSSIAN -> Locale.forLanguageTag("ru")
         }
 
     companion object {
