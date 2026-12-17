@@ -1,0 +1,60 @@
+name: Upstream sync (check + PR)
+
+# Проверка обновлений апстрима Sadami3066/Sora.
+# Запускается вручную (кнопка Run workflow) или по API.
+# Что делает: подтягивает upstream/main в нашу ветку main (только fast-forward,
+# чтобы main оставался чистой копией), затем открывает PR main -> ru.
+# Если апстрим не двигался — просто пишет «без изменений» и ничего не трогает.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge upstream into main
+        id: merge
+        run: |
+          git config user.name "sora-upstream-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git remote add upstream https://github.com/Sadami3066/Sora.git 2>/dev/null || true
+          git fetch --no-tags upstream main
+          BEFORE=$(git rev-parse HEAD)
+          if git merge --ff-only upstream/main; then
+            AFTER=$(git rev-parse HEAD)
+            if [ "$BEFORE" = "$AFTER" ]; then
+              echo "Апстрим без изменений"
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+            else
+              git log --pretty='- %h %s' "$BEFORE..$AFTER" | head -30 > /tmp/new-commits.txt
+              cat /tmp/new-commits.txt
+              git push origin main
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::error::main разошёлся с апстримом — нужен ручной разбор"
+            exit 1
+          fi
+
+      - name: Open PR into ru
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NUM=$(gh pr list --base ru --head main --json number --jq '.[0].number // empty')
+          BODY=$(printf 'Апстрим Sadami3066/Sora обновился.\n\nНовые коммиты:\n%s\n\nФайлы, где вероятны конфликты (наши правки): build.gradle.kts, AndroidManifest.xml, LanguagePreferences.kt, ChatSettingsScreen.kt, VoicePreferences.kt, CloudVoiceSession.kt.' "$(cat /tmp/new-commits.txt)")
+          if [ -z "$NUM" ]; then
+            gh pr create --base ru --head main --title "Апстрим: новые коммиты $(date -u +%Y-%m-%d)" --body "$BODY"
+          else
+            gh pr comment "$NUM" --body "$BODY"
+          fi
