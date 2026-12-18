@@ -182,7 +182,6 @@ internal fun BotPresetAvatarGrid(
     title: String? = null,
     columns: Int = 8,
 ) {
-    if (BotAvatarPresets.ALL.size < 2) return
     val colors = soraColors()
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
