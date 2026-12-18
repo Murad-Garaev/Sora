@@ -362,7 +362,7 @@ private fun TimerRowItem(
     val isGroup = SuperRuntime.isGroupTimerTarget(timer.targetBotId)
     val targetName = when {
         timer.targetBotId.isBlank() -> null
-        isSora -> "Sora"
+        isSora -> "N&M"
         targetOpt != null -> targetOpt.label
         titles.containsKey(timer.targetBotId) -> titles[timer.targetBotId] ?: stringResource(R.string.timers_conversation_deleted)
         else -> null

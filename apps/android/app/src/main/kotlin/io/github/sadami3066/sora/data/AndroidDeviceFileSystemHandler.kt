@@ -56,7 +56,7 @@ internal class AndroidDeviceFileSystemHandler(
             }
         }
 
-        add("sora", "Sora", privateHomeDir.absolutePath, "sora")
+        add("sora", "N&M", privateHomeDir.absolutePath, "sora")
 
         val env = hostFiles.environment()
         if (env?.sharedStorageEnabled == true) {

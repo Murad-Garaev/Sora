@@ -314,7 +314,7 @@ internal class TimerServiceDataSource(
     }
 
     override suspend fun targetTitle(targetBotId: String): String? {
-        if (targetBotId == SuperRuntime.SORA_TIMER_TARGET) return "Sora"
+        if (targetBotId == SuperRuntime.SORA_TIMER_TARGET) return "N&M"
         val groupId = SuperRuntime.groupIdFromTimerTarget(targetBotId)
         if (groupId != null) {
             groupsProvider?.invoke()?.firstOrNull { it.id == groupId }?.let { return it.name }
@@ -353,7 +353,7 @@ internal class TimerServiceDataSource(
             add(
                 TimerTargetOption(
                     botId = SuperRuntime.SORA_TIMER_TARGET,
-                    label = "Sora",
+                    label = "N&M",
                     kind = TimerTargetKind.SORA,
                     isSora = true,
                     deviceName = srDeviceName,
@@ -513,7 +513,7 @@ internal class TimersStateHolder(
                     add(
                         TimerTargetOption(
                             botId = SuperRuntime.SORA_TIMER_TARGET,
-                            label = "Sora",
+                            label = "N&M",
                             kind = TimerTargetKind.SORA,
                             isSora = true,
                         ),
@@ -646,7 +646,7 @@ internal class TimersStateHolder(
                 ?.takeIf { id -> current.targets.any { it.botId == id } }
                 ?: SuperRuntime.SORA_TIMER_TARGET
             label = current.targets.firstOrNull { it.botId == preferred }?.label
-                ?: if (preferred == SuperRuntime.SORA_TIMER_TARGET) "Sora" else ""
+                ?: if (preferred == SuperRuntime.SORA_TIMER_TARGET) "N&M" else ""
             memberRefs = emptyList()
         }
         _state.update {

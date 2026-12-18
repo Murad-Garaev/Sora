@@ -174,7 +174,7 @@ fun DdWordmark(
 ) {
     Row(modifier) {
         Text(
-            text = "Sora",
+            text = "N&M",
             style = style,
             color = color,
         )

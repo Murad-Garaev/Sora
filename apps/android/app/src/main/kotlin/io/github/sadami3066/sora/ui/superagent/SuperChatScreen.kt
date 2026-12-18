@@ -881,7 +881,7 @@ private fun SuperEmptyState(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 PiBrandMark(
                     size = 76.dp,
-                    contentDescription = "Sora",
+                    contentDescription = "N&M",
                     modifier = Modifier.testTag("super_home_avatar"),
                 )
                 Spacer(Modifier.height(DdSpacing.Lg))

@@ -635,7 +635,7 @@ private fun MemberCheckRow(
 @Composable
 private fun targetLabel(draft: TimerDraft): String = when {
     draft.targetLabel.isNotBlank() -> draft.targetLabel
-    draft.targetBotId == SuperRuntime.SORA_TIMER_TARGET -> "Sora"
+    draft.targetBotId == SuperRuntime.SORA_TIMER_TARGET -> "N&M"
     draft.targetBotId.isNotBlank() -> stringResource(R.string.timers_conversation_deleted)
     else -> stringResource(R.string.timers_conversation_label)
 }

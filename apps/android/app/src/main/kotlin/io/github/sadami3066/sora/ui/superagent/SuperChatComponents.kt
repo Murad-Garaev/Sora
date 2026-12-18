@@ -105,10 +105,10 @@ internal fun SuperTopBar(
                 ) {
                     PiBrandMark(
                         size = 24.dp,
-                        contentDescription = "Sora",
+                        contentDescription = "N&M",
                     )
                     Text(
-                        text = "Sora",
+                        text = "N&M",
                         style = DdType.label.copy(fontSize = 16.sp),
                         color = colors.ink,
                         maxLines = 1,

@@ -10,7 +10,7 @@ import io.github.sadami3066.sora.ui.common.shareChooser
 
 internal fun copyToClipboard(context: Context, text: String): Boolean {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
-    clipboard.setPrimaryClip(ClipData.newPlainText("Sora", text))
+    clipboard.setPrimaryClip(ClipData.newPlainText("N&M", text))
     return true
 }
 

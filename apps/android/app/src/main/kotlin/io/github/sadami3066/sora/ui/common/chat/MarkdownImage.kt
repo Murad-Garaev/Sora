@@ -515,7 +515,7 @@ private object MarkdownImageLoader {
             readTimeout = 15_000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "Sora")
+            setRequestProperty("User-Agent", "N&M")
             setRequestProperty("Accept", "image/*")
         }
         try {

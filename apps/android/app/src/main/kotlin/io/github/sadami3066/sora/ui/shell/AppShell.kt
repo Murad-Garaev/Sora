@@ -446,7 +446,7 @@ internal fun AppShell(
     val personalization by graph.personalizationStore.personalization.collectAsStateWithLifecycle(
         initialValue = PersonalizationUi(),
     )
-    val nickname = personalization.nickname.trim().ifBlank { "Sora" }
+    val nickname = personalization.nickname.trim().ifBlank { "N&M" }
     val remotePeerUpgradeMessage = stringResource(R.string.drawer_remote_peer_upgrade)
     val remoteActionFailedMessage = stringResource(R.string.drawer_remote_action_failed)
     val remoteOfflineMessage = stringResource(R.string.drawer_remote_device_offline)

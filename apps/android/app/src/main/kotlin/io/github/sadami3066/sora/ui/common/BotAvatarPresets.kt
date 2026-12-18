@@ -61,76 +61,44 @@ internal object BotAvatarPresets {
     const val DEFAULT_SORA_PRESET_ID = "01-star"
 
     val ALL: List<BotAvatarPreset> = listOf(
-        BotAvatarPreset("01-star", "星辰", "Star", "LauncherStar"),
-        BotAvatarPreset("02-cloud", "云朵", "Cloud", "LauncherCloud"),
-        BotAvatarPreset("03-star2", "星光", "Starlight", "LauncherStar2"),
-        BotAvatarPreset("04-cute", "萌芽", "Cute", "LauncherCute"),
-        BotAvatarPreset("05-terminal", "终端", "Terminal", "LauncherTerminal"),
-        BotAvatarPreset("06-bird", "青鸟", "Bird", "LauncherBird"),
-        BotAvatarPreset("07-balloon", "气球", "Balloon", "LauncherBalloon"),
-        BotAvatarPreset("08-evil", "恶魔", "Evil", "LauncherEvil"),
-        BotAvatarPreset("09-leaf", "绿叶", "Leaf", "LauncherLeaf"),
-        BotAvatarPreset("10-lunar", "新月", "Lunar", "LauncherLunar"),
-        BotAvatarPreset("11-solar", "晴日", "Solar", "LauncherSolar"),
-        BotAvatarPreset("12-aurora", "极光", "Aurora", "LauncherAurora"),
-        BotAvatarPreset("13-lightning", "闪电", "Lightning", "LauncherLightning"),
-        BotAvatarPreset("14-meteor", "流星", "Meteor", "LauncherMeteor"),
-        BotAvatarPreset("15-rainbow", "彩虹", "Rainbow", "LauncherRainbow"),
-        BotAvatarPreset("16-snow", "雪花", "Snow", "LauncherSnow"),
+        BotAvatarPreset("01-star", "N&M", "N&M", "LauncherStar"),
     )
 
     private val PRESET_IDS: Set<String> = ALL.mapTo(HashSet()) { it.id }
 
+    // Все прежние аниме-пресеты сведены к единственному логотипу N&M.
     private val LEGACY_PRESET_REMAP: Map<String, String> = mapOf(
-        "01-cloud" to "02-cloud",
+        "01-cloud" to "01-star",
         "02-star" to "01-star",
-        "03-house" to "04-cute",
-        "04-moon" to "10-lunar",
-        "05-raindrop" to "16-snow",
-        "06-flower" to "15-rainbow",
-        "07-heart" to "08-evil",
-        "08-umbrella" to "07-balloon",
-        "09-bell" to "13-lightning",
-        "10-sailboat" to "06-bird",
-        "11-balloon" to "07-balloon",
-        "12-leaf" to "09-leaf",
+        "03-house" to "01-star",
+        "04-moon" to "01-star",
+        "05-raindrop" to "01-star",
+        "06-flower" to "01-star",
+        "07-heart" to "01-star",
+        "08-umbrella" to "01-star",
+        "09-bell" to "01-star",
+        "10-sailboat" to "01-star",
+        "11-balloon" to "01-star",
+        "12-leaf" to "01-star",
+        "02-cloud" to "01-star",
+        "03-star2" to "01-star",
+        "04-cute" to "01-star",
+        "05-terminal" to "01-star",
+        "06-bird" to "01-star",
+        "07-balloon" to "01-star",
+        "08-evil" to "01-star",
+        "09-leaf" to "01-star",
+        "10-lunar" to "01-star",
+        "11-solar" to "01-star",
+        "12-aurora" to "01-star",
+        "13-lightning" to "01-star",
+        "14-meteor" to "01-star",
+        "15-rainbow" to "01-star",
+        "16-snow" to "01-star",
     )
 
-    // Matches Web's botAvatarPresets.ts FNV-1a 32-bit hashes of the 32 bundled 192x192 dual-theme PNG data URLs.
-    private val DATA_URL_HASH_TO_ID: Map<String, String> = mapOf(
-        "0c42c292" to "01-star",
-        "dddc65d8" to "01-star",
-        "f75dd26e" to "02-cloud",
-        "cee522a0" to "02-cloud",
-        "4a8d4648" to "03-star2",
-        "2df974f9" to "03-star2",
-        "92dba694" to "04-cute",
-        "cef4bce2" to "04-cute",
-        "838a1df4" to "05-terminal",
-        "2dbc1d3d" to "05-terminal",
-        "1198e451" to "06-bird",
-        "39aeb946" to "06-bird",
-        "1f3ec08d" to "07-balloon",
-        "d5c2781a" to "07-balloon",
-        "2278c780" to "08-evil",
-        "7147ab0a" to "08-evil",
-        "bb0a3604" to "09-leaf",
-        "298a17b0" to "09-leaf",
-        "bb40fcfc" to "10-lunar",
-        "4c15a74d" to "10-lunar",
-        "6f8c418c" to "11-solar",
-        "d0c59ee4" to "11-solar",
-        "0af21158" to "12-aurora",
-        "f6622ecc" to "12-aurora",
-        "56c9081b" to "13-lightning",
-        "3b3b1991" to "13-lightning",
-        "495bd686" to "14-meteor",
-        "47abf47a" to "14-meteor",
-        "0c61df30" to "15-rainbow",
-        "f206ebbc" to "15-rainbow",
-        "64e9db93" to "16-snow",
-        "2300cae2" to "16-snow",
-    )
+    // Прежние data-url аватары апстрима также сведены к логотипу N&M.
+    private val DATA_URL_HASH_TO_ID: Map<String, String> = emptyMap()
 
     private val FILE_OR_URL_REGEX = Regex("""(?:^|[/\\])(?:preset-)?(\d{2}-[a-z0-9]+)-(?:aether|astra)\.png(?:$|\?)""", RegexOption.IGNORE_CASE)
     private val bitmapCache = ConcurrentHashMap<String, ImageBitmap>()
@@ -156,12 +124,7 @@ internal object BotAvatarPresets {
     fun assetPath(presetId: String, dark: Boolean): String =
         "bots/$presetId-${if (dark) "astra" else "aether"}.png"
 
-    fun defaultPresetId(name: String, isHome: Boolean = false): String {
-        if (isHome) return "02-cloud"
-        val seed = name.trim().ifEmpty { "bot" }
-        val idx = (fnv1a32(seed) % ALL.size.toUInt()).toInt()
-        return ALL[idx].id
-    }
+    fun defaultPresetId(name: String, isHome: Boolean = false): String = DEFAULT_SORA_PRESET_ID
 
     fun detectPresetId(avatar: String?): String? {
         val clean = avatar?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -219,6 +182,7 @@ internal fun BotPresetAvatarGrid(
     title: String? = null,
     columns: Int = 8,
 ) {
+    if (BotAvatarPresets.ALL.size < 2) return
     val colors = soraColors()
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
