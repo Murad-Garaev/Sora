@@ -284,7 +284,7 @@ fun SoraDrawer(
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "Sora",
+                text = stringResource(R.string.app_name),
                 modifier = Modifier.weight(1f),
                 style = DdType.heading,
                 color = colors.ink,
@@ -437,7 +437,7 @@ private fun DrawerSoraEntryCard(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = "Sora",
+                    text = stringResource(R.string.app_name),
                     style = DdType.label.copy(
                         fontSize = 15.sp,
                         lineHeight = 20.sp,

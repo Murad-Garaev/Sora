@@ -714,7 +714,7 @@ class NotificationCenter(
 
     companion object {
         const val EXTRA_SESSION_ID = "io.github.sadami3066.sora.extra.SESSION_ID"
-        const val SUPER_DISPLAY_TITLE = "Sora"
+        const val SUPER_DISPLAY_TITLE = "N&M"
 
         internal const val CHANNEL_RUNTIME = "agent_runtime"
         internal const val CHANNEL_RESULTS = "session_results"

@@ -334,8 +334,8 @@ internal fun SuperSettingsRoute(
     if (showInstructions) {
         if (hostStatus.mode == SuperHostMode.REMOTE_CLIENT) {
             RemoteAgentsDocSheet(
-                botName = "Sora",
-                deviceName = hostStatus.hostDeviceName.ifBlank { "Sora" },
+                botName = "N&M",
+                deviceName = hostStatus.hostDeviceName.ifBlank { "N&M" },
                 loadContent = {
                     runCatching {
                         dependencies.superRuntime.readSuperInstructions()

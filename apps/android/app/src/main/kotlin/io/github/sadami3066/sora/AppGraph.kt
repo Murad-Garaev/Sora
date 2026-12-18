@@ -211,7 +211,7 @@ class AppGraph(context: Context) : AppDependencies {
                     listOf(
                         io.github.sadami3066.sora.runtime.RuntimeWorkspace(
                             id = AgentRuntimeHost.HOME_ID,
-                            name = "Sora",
+                            name = "N&M",
                             cwd = homeDir.absolutePath,
                             isHome = true,
                         ),
