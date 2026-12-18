@@ -1,6 +1,7 @@
 package io.github.sadami3066.sora
 
 import android.app.Application
+import android.content.Context
 import io.github.sadami3066.sora.data.crash.CrashReporter
 import io.github.sadami3066.sora.design.DdFonts
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +15,12 @@ private val fontWarmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 class SoraApplication : Application() {
     lateinit var graph: AppGraph
         private set
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        // Разовая распаковка данных из assets/nm_restore.zip (переезд на новую подпись).
+        RestoreBootstrap.run(this)
+    }
 
     override fun onCreate() {
         super.onCreate()
