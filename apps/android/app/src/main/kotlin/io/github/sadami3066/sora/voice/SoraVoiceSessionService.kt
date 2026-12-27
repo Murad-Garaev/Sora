@@ -18,8 +18,8 @@ class SoraVoiceSessionService : VoiceInteractionSessionService() {
 private class SoraVoiceSession(
     service: VoiceInteractionSessionService,
 ) : VoiceInteractionSession(service) {
-    override fun onCreate(args: Bundle?) {
-        super.onCreate(args)
+    override fun onCreate() {
+        super.onCreate()
         val intent = Intent(context, AssistantOverlayActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
