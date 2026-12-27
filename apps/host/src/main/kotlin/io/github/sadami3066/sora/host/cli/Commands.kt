@@ -15,39 +15,52 @@ import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.types.file
 import com.github.ajalt.clikt.parameters.types.int
 import io.github.sadami3066.sora.data.relay.RelayError
+import io.github.sadami3066.sora.data.relay.RelayLiveState
 import io.github.sadami3066.sora.host.brand.AppBrand
-import io.github.sadami3066.sora.host.config.HostSettings
 import io.github.sadami3066.sora.host.core.CheckSeverity
 import io.github.sadami3066.sora.host.core.DoctorReport
-import io.github.sadami3066.sora.host.core.DoctorService
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.host.platform.HostPlatform
 import io.github.sadami3066.sora.host.platform.HostPlatforms
 import io.github.sadami3066.sora.host.platform.HostServiceManagers
 import io.github.sadami3066.sora.host.platform.OsKind
+import io.github.sadami3066.sora.host.server.CreateMemoryEventRequest
+import io.github.sadami3066.sora.host.server.DaemonApiClient
+import io.github.sadami3066.sora.host.server.DaemonApiException
+import io.github.sadami3066.sora.host.server.HealthResponse
+import io.github.sadami3066.sora.host.server.ImportMcpRawRequest
 import io.github.sadami3066.sora.host.server.LocalControlClient
 import io.github.sadami3066.sora.host.server.LocalControlServer
-import io.github.sadami3066.sora.runtime.McpProbeState
-import io.github.sadami3066.sora.runtime.MemoryAccessScope
-import io.github.sadami3066.sora.runtime.ModelConfig
+import io.github.sadami3066.sora.host.server.McpServerDto
+import io.github.sadami3066.sora.host.server.MemoryBlockDto
+import io.github.sadami3066.sora.host.server.MemoryEntityDto
+import io.github.sadami3066.sora.host.server.MemoryEventDto
+import io.github.sadami3066.sora.host.server.MemoryFullSnapshotResponse
+import io.github.sadami3066.sora.host.server.PairCodeResponse
+import io.github.sadami3066.sora.host.server.RelayPairRequest
+import io.github.sadami3066.sora.host.server.RelayStatusDto
+import io.github.sadami3066.sora.host.server.StatusResponse
+import io.github.sadami3066.sora.host.server.UpsertMcpServerRequest
 import io.github.sadami3066.sora.runtime.ProviderCatalog
-import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
-import io.github.sadami3066.sora.sdk.mcp.config.McpServerConfig
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.io.PrintStream
 import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 internal class CliRuntimeEnv(
     val homeOverride: File? = null,
@@ -58,7 +71,10 @@ internal class CliRuntimeEnv(
 
 internal class ControllerHolder(
     val env: CliRuntimeEnv,
-    private val cliHomeDir: File? = null,
+    val cliHomeDir: File? = null,
+    val jsonFlag: Boolean = false,
+    val daemonMode: CliDaemonMode = CliDaemonMode.AUTO,
+    val relayWaitSeconds: Int = 5,
 ) {
     fun withController(homeArg: File? = null, block: suspend (SoraController) -> Int): Int {
         val platform = env.platformFactory(homeArg ?: cliHomeDir ?: env.homeOverride)
@@ -69,6 +85,93 @@ internal class ControllerHolder(
             } finally {
                 runCatching { controller.shutdown() }
             }
+        }
+    }
+
+    internal fun selectorNeedsRelay(selector: String?): Boolean {
+        val clean = selector?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (clean.equals("home", ignoreCase = true)) return false
+        if (clean.startsWith("remote:")) return true
+        val platform = env.platformFactory(cliHomeDir ?: env.homeOverride)
+        val registry = io.github.sadami3066.sora.host.config.BotRegistry(
+            paths = platform.paths,
+            settingsStore = io.github.sadami3066.sora.host.config.HostSettingsStore(platform.paths.settingsFile),
+        )
+        return runBlocking { registry.findBot(clean) == null }
+    }
+
+    suspend fun <T> withApiClient(
+        needsRelay: Boolean = false,
+        block: suspend (DaemonApiClient, DaemonOrigin) -> T,
+    ): T {
+        val platform = env.platformFactory(cliHomeDir ?: env.homeOverride)
+        if (daemonMode != CliDaemonMode.STANDALONE) {
+            val attachedLock = LocalControlClient(platform.paths.serveLockFile).use { probe ->
+                val lock = probe.activeLock()
+                if (lock != null && probe.fetchStatus() != null) lock else null
+            }
+            if (attachedLock != null) {
+                val client = DaemonApiClient("http://127.0.0.1:${attachedLock.port}", attachedLock.token)
+                return try {
+                    block(client, DaemonOrigin.ATTACHED)
+                } finally {
+                    client.close()
+                }
+            }
+        }
+
+        if (daemonMode == CliDaemonMode.ATTACH) {
+            throw DaemonApiException(
+                httpStatus = 503,
+                code = "daemon_not_running",
+                message = "No running ${AppBrand.CLI_NAME} daemon found for ${platform.paths.homeDir.absolutePath}. Start it with `${AppBrand.CLI_NAME} serve` or omit `--daemon attach`.",
+            )
+        }
+
+        val controller = SoraController(platform)
+        controller.bootstrap()
+        var server: LocalControlServer? = null
+        var client: DaemonApiClient? = null
+        return try {
+            if (needsRelay && controller.relayStore.read() != null) {
+                val timeoutMs = relayWaitSeconds.coerceIn(1, 60).toLong() * 1_000L
+                val deadlineMs = System.currentTimeMillis() + timeoutMs
+                coroutineScope {
+                    val devicesRefreshed = CompletableDeferred<Unit>()
+                    val refreshJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                        controller.relayLive.devices.drop(1).first()
+                        devicesRefreshed.complete(Unit)
+                    }
+                    try {
+                        controller.startDaemonServices()
+                        val connected = withTimeoutOrNull(timeoutMs) {
+                            controller.relayLive.state.first { it == RelayLiveState.Online }
+                        }
+                        if (connected != null) {
+                            val remainingMs = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(150L)
+                            withTimeoutOrNull(minOf(remainingMs, 1_500L)) {
+                                devicesRefreshed.await()
+                            }
+                        }
+                    } finally {
+                        refreshJob.cancel()
+                    }
+                }
+            }
+            val ephemeral = LocalControlServer(
+                controller = controller,
+                requestedPort = 0,
+                lockFile = null,
+            )
+            server = ephemeral
+            val port = ephemeral.start()
+            val api = DaemonApiClient("http://127.0.0.1:$port", ephemeral.bearerToken)
+            client = api
+            block(api, DaemonOrigin.EPHEMERAL)
+        } finally {
+            runCatching { client?.close() }
+            runCatching { server?.stop() }
+            runCatching { controller.shutdown() }
         }
     }
 }
@@ -84,7 +187,13 @@ class SoraRootCommand internal constructor(
         .file(canBeFile = false, mustExist = false)
     private val printFlag by option("-p", "--print", help = "Run a single non-interactive turn and exit")
         .flag(default = false)
+    private val jsonFlag by option("--json", help = "Emit machine-readable JSON/JSONL output")
+        .flag(default = false)
     private val modeOption by option("--mode", help = "Output mode: interactive, text, json, or rpc")
+    private val daemonModeRaw by option("--daemon", help = "Daemon mode: auto, attach, or standalone")
+    private val relayWaitSec by option("--relay-wait", help = "Seconds to wait for Relay when starting ephemeral host")
+        .int()
+        .default(5)
     private val continueFlag by option("-c", "--continue", help = "Continue the most recent session in cwd")
         .flag(default = false)
     private val resumeId by option("-r", "--resume", help = "Resume a specific session by ID prefix")
@@ -92,7 +201,17 @@ class SoraRootCommand internal constructor(
     private val thinkingRaw by option("--thinking", help = "Thinking level: off, low, medium, high, xhigh, max")
     private val superFlag by option("--super", help = "Use the Super coordinator thread instead of a Bot session")
         .flag(default = false)
-    private val botSelector by option("--bot", help = "Target a registered Bot by id or name")
+    private val botSelector by option("--bot", help = "Target a registered Bot by id or name (local or remote)")
+    private val groupSelector by option("--group", help = "Target a Group by id or name")
+    private val mentions by option("--mention", help = "Group mention target (repeatable)").multiple()
+    private val attachments by option("--attach", help = "Attach local file (repeatable)").file(mustExist = true, canBeDir = false).multiple()
+    private val images by option("--image", help = "Attach local image (repeatable)").file(mustExist = true, canBeDir = false).multiple()
+    private val steerFlag by option("--steer", help = "Steer active turn").flag(default = false)
+    private val followupFlag by option("--followup", help = "Queue follow-up prompt").flag(default = false)
+    private val asyncFlag by option("--async", help = "Return immediately after accepting turn").flag(default = false)
+    private val timeoutSec by option("--timeout", help = "Timeout in seconds (0 = wait)").int().default(0)
+    private val onQuestionRaw by option("--on-question", help = "Question handling: fail, dismiss, or wait").default("fail")
+    private val showThinking by option("--show-thinking", help = "Print reasoning tokens to stderr in text mode").flag(default = false)
     private val noSession by option("--no-session", help = "Delete the one-shot session file after completion")
         .flag(default = false)
     private val versionFlag by option("--version", "-V", help = "Print version and exit")
@@ -103,73 +222,240 @@ class SoraRootCommand internal constructor(
         subcommands(
             ServeCommand(),
             WebCommand(),
+            DaemonCommand(),
             StatusCommand(),
             InitCommand(),
             DoctorCommand(),
             BotCommand(),
+            GroupCommand(),
+            SuperCommand(),
+            TermCommand(),
+            ExecCommand(),
+            FsCommand(),
+            ArtifactCommand(),
+            QuestionCommand(),
             ProviderCommand(),
             ConfigCommand(),
             RelayCommand(),
             McpCommand(),
+            SkillCommand(),
+            TimerCommand(),
             MemoryCommand(),
+            MarketCommand(),
+            InboxCommand(),
             ServiceCommand(),
         )
     }
 
     override fun help(context: Context): String =
-        "${AppBrand.DISPLAY_NAME} Host CLI — local coding & automation agent with Bots, Memory v3, and Relay sync."
+        "${AppBrand.DISPLAY_NAME} Host CLI — agent-first local & cross-device control CLI for Bots, Groups, Super, Memory, and Relay."
 
     override fun run() {
-        currentContext.findOrSetObject { ControllerHolder(env, cliHomeDir = homeDir) }
+        val parsedDaemonMode = CliDaemonMode.parse(daemonModeRaw) ?: run {
+            CliJson.emitError(
+                env.err,
+                jsonFlag,
+                "Invalid --daemon '$daemonModeRaw'. Expected auto, attach, or standalone.",
+                code = "usage_error",
+                exitCode = CliExitCodes.USAGE_ERROR,
+            )
+            throw ProgramResult(CliExitCodes.USAGE_ERROR)
+        }
+        val holder = ControllerHolder(
+            env = env,
+            cliHomeDir = homeDir,
+            jsonFlag = jsonFlag,
+            daemonMode = parsedDaemonMode,
+            relayWaitSeconds = relayWaitSec,
+        )
+        currentContext.findOrSetObject { holder }
+
         if (versionFlag) {
-            env.out.println("${AppBrand.CLI_NAME} ${AppBrand.VERSION}")
-            throw ProgramResult(0)
+            if (jsonFlag) {
+                CliJson.printElement(env.out, buildJsonObject {
+                    put("name", AppBrand.CLI_NAME)
+                    put("version", AppBrand.VERSION)
+                })
+            } else {
+                env.out.println("${AppBrand.CLI_NAME} ${AppBrand.VERSION}")
+            }
+            throw ProgramResult(CliExitCodes.OK)
         }
         if (currentContext.invokedSubcommand != null) return
 
-        val mode = parseOutputMode(modeOption, printFlag, env.err)
+        val mode = parseOutputMode(modeOption, printFlag, jsonFlag, env.err)
         val thinking = parseThinking(thinkingRaw, env.err)
+        val onQuestion = QuestionPolicy.parse(onQuestionRaw) ?: run {
+            CliJson.emitError(
+                env.err,
+                jsonFlag || mode == CliOutputMode.JSON,
+                "Invalid --on-question '$onQuestionRaw'. Expected fail, dismiss, or wait.",
+                code = "usage_error",
+                exitCode = CliExitCodes.USAGE_ERROR,
+            )
+            throw ProgramResult(CliExitCodes.USAGE_ERROR)
+        }
+        if (noSession && (continueFlag || !resumeId.isNullOrBlank())) {
+            CliJson.emitError(
+                env.err,
+                jsonFlag || mode == CliOutputMode.JSON,
+                "--no-session cannot be combined with --continue or --resume.",
+                code = "usage_error",
+                exitCode = CliExitCodes.USAGE_ERROR,
+            )
+            throw ProgramResult(CliExitCodes.USAGE_ERROR)
+        }
         if (mode == CliOutputMode.INTERACTIVE && promptParts.isNotEmpty()) {
             env.err.println(
                 "Unknown command or unexpected arguments: ${promptParts.joinToString(" ")}. " +
                     "Use -p \"<prompt>\" for one-shot headless prompts or --help for commands.",
             )
-            throw ProgramResult(2)
+            throw ProgramResult(CliExitCodes.USAGE_ERROR)
         }
-        val workDir = (cwdOption ?: File(System.getProperty("user.dir").orEmpty().ifBlank { "." })).absoluteFile
-        val launchOptions = SessionLaunchOptions(
-            cwd = workDir,
-            botSelector = botSelector,
-            continueLast = continueFlag,
-            resumeSessionId = resumeId,
-            modelSpec = modelSpec,
-            thinking = thinking,
-            superMode = superFlag,
-            noSession = noSession,
-        )
 
-        val exitCode = ControllerHolder(env, cliHomeDir = homeDir).withController(homeDir) { controller ->
-            when (mode) {
-                CliOutputMode.RPC -> RpcRunner.run(controller, workDir, out = env.out)
-                CliOutputMode.TEXT, CliOutputMode.JSON -> {
-                    val prompt = readHeadlessPrompt(promptParts)
-                    if (prompt.isBlank()) {
-                        env.err.println("Error: no prompt provided for headless mode. Pass a prompt or pipe stdin.")
-                        return@withController 2
-                    }
+        val workDir = (cwdOption ?: File(System.getProperty("user.dir").orEmpty().ifBlank { "." })).absoluteFile
+
+        val exitCode = when {
+            mode == CliOutputMode.RPC -> CliOutputGuard.withCleanStdout(true, env.out, env.err) {
+                runBlocking {
                     try {
-                        HeadlessRunner.runSingleTurn(controller, launchOptions, prompt, mode, out = env.out, err = env.err)
-                    } catch (err: IllegalArgumentException) {
-                        env.err.println("Error: ${err.message}")
-                        2
+                        holder.withApiClient(needsRelay = true) { client, origin ->
+                            RpcRunner.runWithDaemon(client, origin, out = env.out)
+                        }
+                    } catch (err: DaemonApiException) {
+                        val exit = err.toCliExitCode()
+                        CliJson.emitError(env.err, true, err.message, code = err.code, exitCode = exit)
+                        exit
                     }
                 }
-                CliOutputMode.INTERACTIVE -> {
+            }
+
+            mode == CliOutputMode.TEXT || mode == CliOutputMode.JSON -> {
+                val cleanJson = mode == CliOutputMode.JSON || jsonFlag
+                val expandedArgs = CliAttachments.expandPromptTokens(promptParts, workDir, images, attachments)
+                val stdinText = CliStdin.readPipedText(hasArgs = expandedArgs.text.isNotEmpty())
+                val prompt = listOf(expandedArgs.text, stdinText).filter { it.isNotEmpty() }.joinToString("\n\n")
+                if (prompt.isBlank() && expandedArgs.images.isEmpty() && expandedArgs.attachments.isEmpty()) {
+                    CliJson.emitError(
+                        env.err,
+                        cleanJson,
+                        "No prompt provided for headless mode. Pass a prompt or pipe stdin.",
+                        code = "usage_error",
+                        exitCode = CliExitCodes.USAGE_ERROR,
+                    )
+                    throw ProgramResult(CliExitCodes.USAGE_ERROR)
+                }
+                val turnOptions = TurnRunOptions(
+                    outputMode = if (cleanJson) CliOutputMode.JSON else CliOutputMode.TEXT,
+                    modelSpec = modelSpec,
+                    thinking = thinking,
+                    attachments = expandedArgs.attachments,
+                    images = expandedArgs.images,
+                    steer = steerFlag,
+                    followup = followupFlag,
+                    async = asyncFlag,
+                    timeoutSeconds = timeoutSec,
+                    onQuestion = onQuestion,
+                    showThinking = showThinking,
+                )
+                val useDaemonPath = !groupSelector.isNullOrBlank() || superFlag || (!botSelector.isNullOrBlank() && !noSession)
+                if (useDaemonPath) {
+                    val needsRelay = !groupSelector.isNullOrBlank() || superFlag || holder.selectorNeedsRelay(botSelector)
+                    CliOutputGuard.withCleanStdout(cleanJson, env.out, env.err) {
+                        runBlocking {
+                            try {
+                                holder.withApiClient(needsRelay = needsRelay) { client, _ ->
+                                    when {
+                                        !groupSelector.isNullOrBlank() -> DaemonTurnRunner.runGroupTurn(
+                                            client = client,
+                                            groupSelector = groupSelector!!,
+                                            prompt = prompt,
+                                            mentions = mentions,
+                                            dispatchMode = null,
+                                            options = turnOptions,
+                                            out = env.out,
+                                            err = env.err,
+                                        )
+                                        superFlag -> DaemonTurnRunner.runSuperTurn(
+                                            client = client,
+                                            prompt = prompt,
+                                            options = turnOptions,
+                                            out = env.out,
+                                            err = env.err,
+                                        )
+                                        else -> DaemonTurnRunner.runBotTurn(
+                                            client = client,
+                                            botSelector = botSelector!!,
+                                            prompt = prompt,
+                                            options = turnOptions,
+                                            out = env.out,
+                                            err = env.err,
+                                        )
+                                    }
+                                }
+                            } catch (err: DaemonApiException) {
+                                val exit = err.toCliExitCode()
+                                CliJson.emitError(env.err, cleanJson, err.message, code = err.code, exitCode = exit)
+                                exit
+                            } catch (err: IllegalArgumentException) {
+                                CliJson.emitError(env.err, cleanJson, err.message ?: "Invalid argument", code = "usage_error", exitCode = CliExitCodes.USAGE_ERROR)
+                                CliExitCodes.USAGE_ERROR
+                            }
+                        }
+                    }
+                } else {
+                    val launchOptions = SessionLaunchOptions(
+                        cwd = workDir,
+                        botSelector = botSelector,
+                        continueLast = continueFlag,
+                        resumeSessionId = resumeId,
+                        modelSpec = modelSpec,
+                        thinking = thinking,
+                        superMode = false,
+                        noSession = noSession,
+                        images = expandedArgs.images,
+                        attachments = expandedArgs.attachments,
+                        timeoutSeconds = timeoutSec,
+                        onQuestion = onQuestion,
+                        showThinking = showThinking,
+                    )
+                    CliOutputGuard.withCleanStdout(cleanJson, env.out, env.err) {
+                        holder.withController(homeDir) { controller ->
+                            try {
+                                HeadlessRunner.runSingleTurn(
+                                    controller,
+                                    launchOptions,
+                                    prompt,
+                                    if (cleanJson) CliOutputMode.JSON else CliOutputMode.TEXT,
+                                    out = env.out,
+                                    err = env.err,
+                                )
+                            } catch (err: IllegalArgumentException) {
+                                CliJson.emitError(env.err, cleanJson, err.message ?: "Invalid argument", code = "usage_error", exitCode = CliExitCodes.USAGE_ERROR)
+                                CliExitCodes.USAGE_ERROR
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val launchOptions = SessionLaunchOptions(
+                    cwd = workDir,
+                    botSelector = botSelector,
+                    continueLast = continueFlag,
+                    resumeSessionId = resumeId,
+                    modelSpec = modelSpec,
+                    thinking = thinking,
+                    superMode = superFlag,
+                    noSession = noSession,
+                )
+                holder.withController(homeDir) { controller ->
                     try {
                         ReplRunner.run(controller, launchOptions, out = env.out, err = env.err)
                     } catch (err: IllegalArgumentException) {
                         env.err.println("Error: ${err.message}")
-                        2
+                        CliExitCodes.USAGE_ERROR
                     }
                 }
             }
@@ -177,19 +463,23 @@ class SoraRootCommand internal constructor(
         if (exitCode != 0) throw ProgramResult(exitCode)
     }
 
-    private fun parseOutputMode(raw: String?, isPrint: Boolean, err: PrintStream): CliOutputMode {
+    private fun parseOutputMode(raw: String?, isPrint: Boolean, isJson: Boolean, err: PrintStream): CliOutputMode {
         val normalized = raw?.trim()?.lowercase()
         if (normalized == null) {
-            return if (isPrint) CliOutputMode.TEXT else CliOutputMode.INTERACTIVE
+            return when {
+                isPrint && isJson -> CliOutputMode.JSON
+                isPrint -> CliOutputMode.TEXT
+                else -> CliOutputMode.INTERACTIVE
+            }
         }
         return when (normalized) {
-            "interactive" -> if (isPrint) CliOutputMode.TEXT else CliOutputMode.INTERACTIVE
-            "text" -> CliOutputMode.TEXT
+            "interactive" -> if (isPrint) (if (isJson) CliOutputMode.JSON else CliOutputMode.TEXT) else CliOutputMode.INTERACTIVE
+            "text" -> if (isJson) CliOutputMode.JSON else CliOutputMode.TEXT
             "json" -> CliOutputMode.JSON
             "rpc" -> CliOutputMode.RPC
             else -> {
                 err.println("Invalid --mode '$raw'. Expected interactive, text, json, or rpc.")
-                throw ProgramResult(2)
+                throw ProgramResult(CliExitCodes.USAGE_ERROR)
             }
         }
     }
@@ -198,32 +488,58 @@ class SoraRootCommand internal constructor(
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return ThinkingLevel.entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) } ?: run {
             err.println("Invalid --thinking '$raw'. Expected off, low, medium, high, xhigh, or max.")
-            throw ProgramResult(2)
+            throw ProgramResult(CliExitCodes.USAGE_ERROR)
         }
     }
+}
 
-    private fun readHeadlessPrompt(args: List<String>): String {
-        val argText = args.joinToString(" ").trim()
-        val stdinText = if (shouldReadPipedStdin(hasArgs = argText.isNotEmpty())) {
-            BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8)).readText().trim()
+private class DaemonCommand : CliktCommand(name = "daemon") {
+    override fun help(context: Context): String = "Inspect, reload, or stop the running host daemon."
+
+    init {
+        subcommands(DaemonStatusCommand(), DaemonReloadCommand(), DaemonStopCommand())
+    }
+
+    override fun run() = Unit
+}
+
+private class DaemonStatusCommand : SoraSubcommand("status") {
+    override fun run() = runApi { client, origin ->
+        val status = client.getStatus()
+        if (isJson) {
+            CliJson.printElement(out(), buildJsonObject {
+                put("running", origin == DaemonOrigin.ATTACHED)
+                put("status", CliJson.codec.encodeToJsonElement(StatusResponse.serializer(), status))
+            })
         } else {
-            ""
+            val state = if (origin == DaemonOrigin.ATTACHED) "RUNNING" else "STOPPED (ephemeral)"
+            out().println("${AppBrand.CLI_NAME} ${status.version} · daemon $state (PID ${status.pid}, http://127.0.0.1:${status.port})")
         }
-        return listOf(argText, stdinText).filter { it.isNotEmpty() }.joinToString("\n\n")
+        CliExitCodes.OK
     }
+}
 
-    private fun shouldReadPipedStdin(hasArgs: Boolean): Boolean {
-        if (System.console() != null) return false
-        val fd0 = Path.of("/proc/self/fd/0")
-        if (Files.exists(fd0)) {
-            val target = runCatching { Files.readSymbolicLink(fd0).toString() }.getOrDefault("")
-            if (target == "/dev/null") return false
-            if (target.startsWith("pipe:")) return true
-            val attrs = runCatching { Files.readAttributes(fd0, BasicFileAttributes::class.java) }.getOrNull()
-            if (attrs != null && attrs.isRegularFile) return true
-            if (target.startsWith("/dev/pts/") || target.startsWith("/dev/tty")) return false
+private class DaemonReloadCommand : SoraSubcommand("reload") {
+    override fun run() = runApi { client, origin ->
+        if (origin != DaemonOrigin.ATTACHED) {
+            failRuntime("No running daemon found to reload.", code = "daemon_not_running", exitCode = CliExitCodes.UNAVAILABLE_OR_CONFLICT)
         }
-        return !hasArgs || runCatching { System.`in`.available() > 0 }.getOrDefault(false)
+        val res = client.reload()
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Reloaded daemon.")
+        CliExitCodes.OK
+    }
+}
+
+private class DaemonStopCommand : SoraSubcommand("stop") {
+    override fun run() = runApi { client, origin ->
+        if (origin != DaemonOrigin.ATTACHED) {
+            failRuntime("No running daemon found to stop.", code = "daemon_not_running", exitCode = CliExitCodes.UNAVAILABLE_OR_CONFLICT)
+        }
+        val res = client.shutdown()
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Requested daemon shutdown.")
+        CliExitCodes.OK
     }
 }
 
@@ -362,8 +678,6 @@ private class WebCommand : CliktCommand(name = "web") {
     }
 
     private fun openSystemBrowser(url: String, os: OsKind, homeDir: File): File? {
-        // Avoid passing the bearer token directly on the command line (/proc/<pid>/cmdline)
-        // by opening a 0600 local HTML redirector that immediately replaces location.
         val redirectFile = runCatching {
             homeDir.mkdirs()
             val file = File(homeDir, ".web-launch-${ProcessHandle.current().pid()}.html")
@@ -371,7 +685,7 @@ private class WebCommand : CliktCommand(name = "web") {
             val html = """<!doctype html><meta charset="utf-8"><script>window.location.replace("$safeUrl");</script>"""
             file.writeText(html, Charsets.UTF_8)
             runCatching {
-                java.nio.file.Files.setPosixFilePermissions(
+                Files.setPosixFilePermissions(
                     file.toPath(),
                     java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"),
                 )
@@ -396,37 +710,27 @@ private class WebCommand : CliktCommand(name = "web") {
     }
 }
 
-private class StatusCommand : CliktCommand(name = "status") {
-    private val holder by requireObject<ControllerHolder>()
-
+private class StatusCommand : SoraSubcommand("status") {
     override fun help(context: Context): String = "Show running daemon status or local configuration summary."
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            val live = LocalControlClient(controller.paths.serveLockFile).use { it.fetchStatus() }
-            if (live != null) {
-                holder.env.out.println("${AppBrand.CLI_NAME} ${live.version} · daemon RUNNING (PID ${live.pid}, http://127.0.0.1:${live.port})")
-                holder.env.out.println("  Home:   ${live.homeDir}")
-                holder.env.out.println("  Relay:  ${live.relayState} (${live.relayOrigin ?: "not paired"})")
-                holder.env.out.println("  Bots:   ${live.botsCount} · Active sessions: ${live.busySessionsCount} · Timers: ${live.activeTimersCount}")
-                holder.env.out.println("  MCP:    ${live.mcpServersCount} server(s) · Memory: ${live.memoryEntities} entities, ${live.memoryEvents} events")
-            } else {
-                controller.bootstrap()
-                val relay = controller.relayStore.read()
-                val bots = controller.botRegistry.listAllBots()
-                val mcpCount = controller.mcpConfigStore.load().entries.size
-                val mem = runCatching { controller.memoryStore.overview() }.getOrNull()
-                holder.env.out.println("${AppBrand.CLI_NAME} ${AppBrand.VERSION} · daemon STOPPED")
-                holder.env.out.println("  Home:   ${controller.paths.homeDir.absolutePath}")
-                holder.env.out.println("  Relay:  ${relay?.origin ?: "not paired"}")
-                holder.env.out.println("  Bots:   ${bots.size} · MCP: $mcpCount server(s)")
-                if (mem != null) {
-                    holder.env.out.println("  Memory: ${mem.entityCount} entities, ${mem.activeEvents} events, ${mem.activeBlocks} blocks")
-                }
-            }
-            0
+    override fun run() = runApi { client, origin ->
+        val status = client.getStatus()
+        if (isJson) {
+            CliJson.print(out(), StatusResponse.serializer(), status)
+        } else if (origin == DaemonOrigin.ATTACHED) {
+            out().println("${AppBrand.CLI_NAME} ${status.version} · daemon RUNNING (PID ${status.pid}, http://127.0.0.1:${status.port})")
+            out().println("  Home:   ${status.homeDir}")
+            out().println("  Relay:  ${status.relayState} (${status.relayOrigin ?: "not paired"})")
+            out().println("  Bots:   ${status.botsCount} · Active sessions: ${status.busySessionsCount} · Timers: ${status.activeTimersCount}")
+            out().println("  MCP:    ${status.mcpServersCount} server(s) · Memory: ${status.memoryEntities} entities, ${status.memoryEvents} events")
+        } else {
+            out().println("${AppBrand.CLI_NAME} ${status.version} · daemon STOPPED")
+            out().println("  Home:   ${status.homeDir}")
+            out().println("  Relay:  ${status.relayOrigin ?: "not paired"}")
+            out().println("  Bots:   ${status.botsCount} · MCP: ${status.mcpServersCount} server(s)")
+            out().println("  Memory: ${status.memoryEntities} entities, ${status.memoryEvents} events")
         }
-        if (code != 0) throw ProgramResult(code)
+        CliExitCodes.OK
     }
 }
 
@@ -526,320 +830,40 @@ private class InitCommand : CliktCommand(name = "init") {
     }
 }
 
-private class DoctorCommand : CliktCommand(name = "doctor") {
-    private val holder by requireObject<ControllerHolder>()
-    private val jsonFlag by option("--json", help = "Emit report as JSON").flag(default = false)
+private class DoctorCommand : SoraSubcommand("doctor") {
     private val noMcpProbe by option("--no-mcp-probe", help = "Skip live MCP server handshakes").flag(default = false)
+    private val exportMd by option("--export", help = "Export redacted Markdown diagnostics report").flag(default = false)
 
-    override fun help(context: Context): String = "Run environment, credentials, Memory v3, Bot, Relay, and MCP diagnostics."
+    override fun help(context: Context): String = "Run environment, credentials, Memory, Bot, Relay, and MCP diagnostics."
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val report = DoctorService(controller, controller.platform, controller.extensionRegistry)
-                .run(probeMcpServers = !noMcpProbe)
-            if (jsonFlag) {
-                val json = Json { prettyPrint = true; encodeDefaults = true }
-                holder.env.out.println(json.encodeToString(DoctorReport.serializer(), report))
+    override fun run() = runApi { client, _ ->
+        if (exportMd) {
+            val md = client.exportDoctorMarkdown(probeMcp = !noMcpProbe)
+            if (isJson) {
+                CliJson.printElement(out(), buildJsonObject { put("markdown", md) })
             } else {
-                holder.env.out.println("${AppBrand.CLI_NAME} doctor · ${report.version} · ${report.os}")
-                holder.env.out.println("Home: ${report.homeDir}\n")
-                report.checks.forEach { item ->
-                    val badge = when (item.status) {
-                        CheckSeverity.PASS -> "[OK]  "
-                        CheckSeverity.WARN -> "[WARN]"
-                        CheckSeverity.FAIL -> "[FAIL]"
-                    }
-                    holder.env.out.println("$badge ${item.name}: ${item.summary}")
-                    item.fixHint?.let { holder.env.out.println("       -> $it") }
-                }
+                out().print(md)
+                if (!md.endsWith("\n")) out().println()
             }
-            if (report.hasFailures) 1 else 0
+            return@runApi CliExitCodes.OK
         }
-        if (code != 0) throw ProgramResult(code)
-    }
-}
-
-private class BotCommand : CliktCommand(name = "bot") {
-    override fun help(context: Context): String = "Manage Bots (home + sandboxed personal Bots)."
-
-    init {
-        subcommands(
-            BotAddCommand(),
-            BotListCommand(),
-            BotRmCommand(),
-            BotConfigCommand(),
-            BotResetCommand(),
-            BotArchivesCommand(),
-        )
-    }
-
-    override fun run() = Unit
-}
-
-private class BotAddCommand : CliktCommand(name = "add") {
-    private val holder by requireObject<ControllerHolder>()
-    private val name by argument("name", help = "Display name for the Bot")
-    private val modelSpec by option("--model", help = "Default model (provider/model)")
-    private val intro by option("--intro", help = "Short description of this Bot's role")
-    private val superEnabledOpt by option("--super-enabled", help = "Allow Super coordinator to dispatch to this Bot (true or false)")
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val model = modelSpec?.let { raw ->
-                HeadlessRunner.parseModelSpec(raw) ?: run {
-                    holder.env.err.println("Invalid --model '$raw'. Expected provider/model.")
-                    return@withController 2
+        val report = client.getDoctor(probeMcp = !noMcpProbe)
+        if (isJson) {
+            CliJson.print(out(), DoctorReport.serializer(), report)
+        } else {
+            out().println("${AppBrand.CLI_NAME} doctor · ${report.version} · ${report.os}")
+            out().println("Home: ${report.homeDir}\n")
+            report.checks.forEach { item ->
+                val badge = when (item.status) {
+                    CheckSeverity.PASS -> "[OK]  "
+                    CheckSeverity.WARN -> "[WARN]"
+                    CheckSeverity.FAIL -> "[FAIL]"
                 }
-            }
-            val superEnabled = if (superEnabledOpt != null) {
-                superEnabledOpt!!.trim().lowercase().toBooleanStrictOrNull() ?: run {
-                    holder.env.err.println("Invalid --super-enabled '$superEnabledOpt'. Use true or false.")
-                    return@withController 2
-                }
-            } else {
-                true
-            }
-            try {
-                val added = controller.botRegistry.addBot(
-                    name = name,
-                    defaultModel = model,
-                    intro = intro,
-                    enabledInSuper = superEnabled,
-                )
-                val selfId = controller.currentSelfDeviceId()
-                controller.botDispatchTracker.ensure()
-                controller.botDispatchTracker.setBotEnabled(
-                    SuperRuntime.canonicalBotRef(selfId, added.id),
-                    superEnabled,
-                    selfId,
-                )
-                LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-                holder.env.out.println("Added bot '${added.name}' (${added.id}) -> ${added.cwd}")
-                0
-            } catch (err: IllegalArgumentException) {
-                holder.env.err.println("Error: ${err.message}")
-                2
+                out().println("$badge ${item.name}: ${item.summary}")
+                item.fixHint?.let { out().println("       -> $it") }
             }
         }
-        if (code != 0) throw ProgramResult(code)
-    }
-}
-
-private class BotListCommand : CliktCommand(name = "list") {
-    private val holder by requireObject<ControllerHolder>()
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val bots = controller.botRegistry.listAllBots()
-            bots.forEach { ws ->
-                val policy = controller.botRegistry.policyForCwd(ws.cwd)
-                val scope = policy.effectiveMemoryScope().wire
-                val model = ws.defaultModel?.let { "${it.providerId}/${it.modelId}" } ?: "global default"
-                val hasDoc = controller.botRegistry.agentDocStore.read(ws.cwd) != null
-                val homeTag = if (ws.isHome) " [home]" else ""
-                holder.env.out.println("${ws.id}$homeTag · ${ws.name}")
-                holder.env.out.println("  cwd: ${ws.cwd} | model: $model | super: ${ws.enabledInSuper} | memory: $scope | AGENTS.md: ${if (hasDoc) "yes" else "no"}")
-            }
-            0
-        }
-        if (code != 0) throw ProgramResult(code)
-    }
-}
-
-private class BotRmCommand : CliktCommand(name = "rm") {
-    private val holder by requireObject<ControllerHolder>()
-    private val target by argument("target", help = "Bot ID or name")
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            try {
-                val found = controller.botRegistry.findBot(target)
-                if (found == null) {
-                    holder.env.err.println("Bot not found: $target")
-                    return@withController 1
-                }
-                if (!found.isHome) {
-                    runCatching { controller.runtimeHost.stopBot(found.id, cancelQueuedDispatches = true) }
-                    runCatching { controller.timerService.deleteByTarget(found.id) }
-                }
-                val removed = controller.botRegistry.removeBot(found.id, byIdOnly = true)
-                if (removed == null) {
-                    holder.env.err.println("Bot not found: $target")
-                    return@withController 1
-                }
-                runCatching {
-                    val selfId = controller.currentSelfDeviceId()
-                    controller.botDispatchTracker.ensure()
-                    controller.botDispatchTracker.setBotEnabled(
-                        SuperRuntime.canonicalBotRef(selfId, removed.id),
-                        false,
-                        selfId,
-                    )
-                }
-                LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-                holder.env.out.println("Removed bot '${removed.name}' (${removed.id}).")
-                0
-            } catch (err: IllegalArgumentException) {
-                holder.env.err.println("Error: ${err.message}")
-                2
-            }
-        }
-        if (code != 0) throw ProgramResult(code)
-    }
-}
-
-private class BotConfigCommand : CliktCommand(name = "config") {
-    private val holder by requireObject<ControllerHolder>()
-    private val target by argument("target", help = "Bot ID or name")
-    private val modelOpt by option("--model", help = "Set provider/model, or 'default' to clear override")
-    private val memoryScopeOpt by option("--memory-scope", help = "personal, work_only, or off")
-    private val memoryDispatchOpt by option("--memory-dispatch", help = "true or false")
-    private val mcpDeltas by option("--mcp", help = "Toggle MCP access (+server or -server)").multiple()
-    private val skillDeltas by option("--skill", help = "Toggle Skill access (+skill or -skill)").multiple()
-    private val superEnabledOpt by option("--super-enabled", help = "Allow Super coordinator to delegate to this bot (true or false)")
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val ws = controller.botRegistry.findBot(target)
-            if (ws == null) {
-                holder.env.err.println("Bot not found: $target")
-                return@withController 1
-            }
-
-            if (modelOpt != null) {
-                val parsed: ModelConfig? = if (modelOpt.equals("default", ignoreCase = true) || modelOpt.equals("clear", ignoreCase = true)) {
-                    null
-                } else {
-                    HeadlessRunner.parseModelSpec(modelOpt!!) ?: run {
-                        holder.env.err.println("Invalid --model '$modelOpt'. Expected provider/model or 'default'.")
-                        return@withController 2
-                    }
-                }
-                controller.botRegistry.setBotDefaultModel(ws.id, parsed)
-            }
-
-            val currentPolicy = controller.botRegistry.policyForCwd(ws.cwd)
-            val canonical = controller.paths.normalizePath(ws.cwd)
-            var nextPolicy = if (ws.isHome) currentPolicy.copy(allCapabilities = true) else currentPolicy
-
-            if (memoryScopeOpt != null) {
-                val scope = MemoryAccessScope.entries.firstOrNull {
-                    it.wire.equals(memoryScopeOpt!!.trim(), ignoreCase = true) ||
-                        it.name.equals(memoryScopeOpt!!.trim(), ignoreCase = true)
-                } ?: run {
-                    holder.env.err.println("Invalid --memory-scope '$memoryScopeOpt'. Use personal, work_only, or off.")
-                    return@withController 2
-                }
-                nextPolicy = nextPolicy.copy(memoryScope = scope)
-            }
-            if (memoryDispatchOpt != null) {
-                val dispatch = memoryDispatchOpt!!.trim().lowercase().toBooleanStrictOrNull() ?: run {
-                    holder.env.err.println("Invalid --memory-dispatch '$memoryDispatchOpt'. Use true or false.")
-                    return@withController 2
-                }
-                nextPolicy = nextPolicy.copy(memoryDispatch = dispatch)
-            }
-            if (mcpDeltas.isNotEmpty()) {
-                nextPolicy = nextPolicy.copy(
-                    mcpServers = applyToggleSet(nextPolicy.allCapabilities, nextPolicy.mcpServers, mcpDeltas),
-                )
-            }
-            if (skillDeltas.isNotEmpty()) {
-                nextPolicy = nextPolicy.copy(
-                    skills = applyToggleSet(nextPolicy.allCapabilities, nextPolicy.skills, skillDeltas),
-                )
-            }
-            if (superEnabledOpt != null) {
-                val enabled = superEnabledOpt!!.trim().lowercase().toBooleanStrictOrNull() ?: run {
-                    holder.env.err.println("Invalid --super-enabled '$superEnabledOpt'. Use true or false.")
-                    return@withController 2
-                }
-                controller.botRegistry.updateBot(ws.id, enabledInSuper = enabled, byIdOnly = true)
-                val selfId = controller.currentSelfDeviceId()
-                controller.botDispatchTracker.ensure()
-                controller.botDispatchTracker.setBotEnabled(
-                    SuperRuntime.canonicalBotRef(selfId, ws.id),
-                    enabled,
-                    selfId,
-                )
-            }
-            controller.botRegistry.policyStore.update(canonical, nextPolicy)
-            LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-            holder.env.out.println("Updated bot '${ws.name}' (${ws.id}).")
-            0
-        }
-        if (code != 0) throw ProgramResult(code)
-    }
-
-    private fun applyToggleSet(allCapabilities: Boolean, currentSet: Set<String>, tokens: List<String>): Set<String> {
-        val next = currentSet.toMutableSet()
-        tokens.flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }.forEach { token ->
-            val enable = !token.startsWith("-")
-            val name = token.removePrefix("+").removePrefix("-").trim()
-            if (name.isEmpty()) return@forEach
-            if (allCapabilities) {
-                // In allCapabilities=true mode, the set lists EXCLUDED items.
-                if (enable) next.remove(name) else next.add(name)
-            } else {
-                // In allowlist mode, the set lists ALLOWED items.
-                if (enable) next.add(name) else next.remove(name)
-            }
-        }
-        return next
-    }
-}
-
-private class BotResetCommand : CliktCommand(name = "reset") {
-    override fun help(context: Context): String = "Archive a Bot's current conversation and start fresh."
-    private val holder by requireObject<ControllerHolder>()
-    private val target by argument("target", help = "Bot ID or name")
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val ws = controller.botRegistry.findBot(target)
-            if (ws == null) {
-                holder.env.err.println("Bot not found: $target")
-                return@withController 1
-            }
-            val opened = controller.runtimeHost.archiveAndResetBot(ws.id)
-            holder.env.out.println("Reset bot '${ws.name}' (${ws.id}) -> session ${opened.sessionId}.")
-            0
-        }
-        if (code != 0) throw ProgramResult(code)
-    }
-}
-
-private class BotArchivesCommand : CliktCommand(name = "archives") {
-    override fun help(context: Context): String = "List read-only archived conversations for a Bot."
-    private val holder by requireObject<ControllerHolder>()
-    private val target by argument("target", help = "Bot ID or name")
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val ws = controller.botRegistry.findBot(target)
-            if (ws == null) {
-                holder.env.err.println("Bot not found: $target")
-                return@withController 1
-            }
-            val archives = controller.runtimeHost.archivedBotSessions(ws.id)
-            if (archives.isEmpty()) {
-                holder.env.out.println("No archives for bot '${ws.name}' (${ws.id}).")
-            } else {
-                archives.forEach { a ->
-                    val preview = a.preview.take(80).ifBlank { "(no preview)" }
-                    holder.env.out.println("${a.archiveId} · ${a.messageCount} msgs · $preview")
-                }
-            }
-            0
-        }
-        if (code != 0) throw ProgramResult(code)
+        if (report.hasFailures) CliExitCodes.RUNTIME_ERROR else CliExitCodes.OK
     }
 }
 
@@ -852,6 +876,7 @@ private class RelayCommand : CliktCommand(name = "relay") {
             RelayLoginCommand(),
             RelayStatusCommand(),
             RelayDevicesCommand(),
+            RelayAllowRemoteCommand(),
             RelayLogoutCommand(),
         )
     }
@@ -859,150 +884,92 @@ private class RelayCommand : CliktCommand(name = "relay") {
     override fun run() = Unit
 }
 
-private class RelayPairCommand : CliktCommand(name = "pair") {
-    private val holder by requireObject<ControllerHolder>()
-    private val link by argument("link", help = "Pairing URL from another device; omit to generate a QR code for your phone")
+private class RelayPairCommand : SoraSubcommand("pair") {
+    private val link by argument("link", help = "Pairing URL from another device; omit to generate a QR code")
         .optional()
     private val deviceName by option("--name", help = "Device display name on Relay")
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val rawLink = link?.trim()?.takeIf { it.isNotEmpty() }
-            if (rawLink != null) {
-                val resolvedName = deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: controller.settingsStore.current().deviceName
-                val ok = enrollRelay(controller, rawLink, null, resolvedName, holder.env.out, holder.env.err)
-                if (!ok) return@withController 1
-                LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-                return@withController 0
-            }
-
-            // Generate a pairing code + terminal QR for mobile scanning.
-            val viaDaemon = LocalControlClient(controller.paths.serveLockFile).use { it.requestPairCode() }
-            if (viaDaemon != null) {
-                viaDaemon.fold(
-                    onSuccess = { resp ->
-                        holder.env.out.println("Scan with Sora Android or paste this link:\n${resp.link}\n")
-                        holder.env.out.println(TerminalQr.render(resp.link))
-                        0
-                    },
-                    onFailure = { err ->
-                        holder.env.err.println("Error: ${err.message}")
-                        1
-                    },
-                )
+    override fun run() = runApi { client, _ ->
+        val rawLink = link?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawLink != null) {
+            val res = client.pairRelay(RelayPairRequest(link = rawLink, deviceName = deviceName))
+            if (isJson) CliJson.print(out(), RelayStatusDto.serializer(), res)
+            else out().println("Paired with Relay ${res.origin} as '${res.deviceName}' (${res.deviceId}).")
+            CliExitCodes.OK
+        } else {
+            val resp = client.requestPairCode()
+            if (isJson) {
+                CliJson.print(out(), PairCodeResponse.serializer(), resp)
             } else {
-                if (controller.relayStore.read() == null) {
-                    holder.env.err.println("Not paired with a Relay server yet. Pass a pairing link or run `${AppBrand.CLI_NAME} relay login`.")
-                    return@withController 1
-                }
-                withTimeoutOrNull(2_000L) { controller.relayController.state.first { it.account != null } }
-                controller.relayController.dismissPairCode()
-                controller.relayController.generatePairCode()
-                val settled = withTimeoutOrNull(15_000L) {
-                    controller.relayController.state.first { !it.generatingPairCode }
-                }
-                val generatedLink = settled?.pairLink
-                if (generatedLink == null) {
-                    holder.env.err.println("Failed to generate pair code (${settled?.error ?: RelayError.Unreachable}).")
-                    1
-                } else {
-                    holder.env.out.println("Scan with Sora Android or paste this link:\n$generatedLink\n")
-                    holder.env.out.println(TerminalQr.render(generatedLink))
-                    0
-                }
+                out().println("Scan with Sora Android or paste this link:\n${resp.link}\n")
+                out().println(TerminalQr.render(resp.link))
             }
+            CliExitCodes.OK
         }
-        if (code != 0) throw ProgramResult(code)
     }
 }
 
-private class RelayLoginCommand : CliktCommand(name = "login") {
-    private val holder by requireObject<ControllerHolder>()
+private class RelayLoginCommand : SoraSubcommand("login") {
     private val url by option("--url", help = "Relay server origin URL (e.g. https://relay.example.com)")
     private val secret by option("--secret", help = "Relay login secret")
     private val fingerprint by option("--fingerprint", help = "Optional SHA-256 TLS CA fingerprint")
     private val deviceName by option("--name", help = "Device display name on Relay")
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val origin = url?.trim()?.takeIf { it.isNotEmpty() } ?: run {
-                holder.env.err.println("--url is required.")
-                return@withController 2
+    override fun run() = runApi { client, _ ->
+        val origin = url?.trim()?.takeIf { it.isNotEmpty() } ?: failUsage("--url is required.")
+        val loginSecret = secret?.trim()?.takeIf { it.isNotEmpty() } ?: failUsage("--secret is required.")
+        val fullLink = if (!fingerprint.isNullOrBlank()) {
+            val fp = fingerprint!!.trim()
+            when {
+                '#' in origin -> "$origin&fp=$fp"
+                "/pair" in origin -> "${origin.trimEnd('/')}#fp=$fp"
+                else -> "${origin.trimEnd('/')}/pair#fp=$fp"
             }
-            val loginSecret = secret?.trim()?.takeIf { it.isNotEmpty() } ?: run {
-                holder.env.err.println("--secret is required.")
-                return@withController 2
-            }
-            val fullLink = if (!fingerprint.isNullOrBlank()) {
-                val fp = fingerprint!!.trim()
-                when {
-                    '#' in origin -> "$origin&fp=$fp"
-                    "/pair" in origin -> "${origin.trimEnd('/')}#fp=$fp"
-                    else -> "${origin.trimEnd('/')}/pair#fp=$fp"
-                }
-            } else {
-                origin
-            }
-            val resolvedName = deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: controller.settingsStore.current().deviceName
-            val ok = enrollRelay(controller, fullLink, loginSecret, resolvedName, holder.env.out, holder.env.err)
-            if (ok) LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-            if (ok) 0 else 1
+        } else {
+            origin
         }
-        if (code != 0) throw ProgramResult(code)
+        val res = client.pairRelay(RelayPairRequest(link = fullLink, loginSecret = loginSecret, deviceName = deviceName))
+        if (isJson) CliJson.print(out(), RelayStatusDto.serializer(), res)
+        else out().println("Paired with Relay ${res.origin} as '${res.deviceName}' (${res.deviceId}).")
+        CliExitCodes.OK
     }
 }
 
-private class RelayStatusCommand : CliktCommand(name = "status") {
-    private val holder by requireObject<ControllerHolder>()
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            val live = LocalControlClient(controller.paths.serveLockFile).use { it.fetchStatus() }
-            val account = controller.relayStore.read()
-            if (account == null) {
-                holder.env.out.println("Relay: not paired")
-            } else {
-                holder.env.out.println("Relay origin: ${account.origin}")
-                holder.env.out.println("Device:       ${account.deviceName} (${account.deviceId})")
-                holder.env.out.println("Account ID:   ${account.accountId}")
-                if (live != null) {
-                    holder.env.out.println("Live state:   ${live.relayState} (daemon PID ${live.pid})")
-                } else {
-                    holder.env.out.println("Live state:   daemon stopped (run `${AppBrand.CLI_NAME} serve` to go online)")
-                }
-            }
-            0
+private class RelayStatusCommand : SoraSubcommand("status") {
+    override fun run() = runApi { client, origin ->
+        val st = client.getRelayStatus()
+        if (isJson) {
+            CliJson.print(out(), RelayStatusDto.serializer(), st)
+        } else if (!st.enrolled) {
+            out().println("Relay: not paired")
+        } else {
+            out().println("Relay origin: ${st.origin}")
+            out().println("Device:       ${st.deviceName} (${st.deviceId})")
+            out().println("Allow remote: ${st.allowRemote}")
+            out().println("Live state:   ${if (origin == DaemonOrigin.ATTACHED) st.state else "daemon stopped (run `${AppBrand.CLI_NAME} serve` to go online)"}")
         }
-        if (code != 0) throw ProgramResult(code)
+        CliExitCodes.OK
     }
 }
 
-private class RelayLogoutCommand : CliktCommand(name = "logout") {
-    private val holder by requireObject<ControllerHolder>()
+private class RelayAllowRemoteCommand : SoraSubcommand("allow-remote") {
+    private val enabledRaw by argument("enabled", help = "true or false")
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            val account = controller.relayStore.read()
-            if (account == null) {
-                holder.env.out.println("Not paired to any Relay server.")
-                return@withController 0
-            }
-            if (controller.isSuperOrchestratorInitialized) {
-                runCatching { controller.superOrchestrator.prepareForSignOut() }
-            }
-            val token = runCatching { controller.relayStore.token() }.getOrNull()
-            if (!token.isNullOrBlank()) {
-                runCatching { kotlinx.coroutines.withTimeoutOrNull(5_000L) { controller.relayClient.revokeDevice(account, token, account.deviceId) } }
-            }
-            controller.relayStore.clear()
-            LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-            holder.env.out.println("Signed out of Relay.")
-            0
-        }
-        if (code != 0) throw ProgramResult(code)
+    override fun run() = runApi { client, _ ->
+        val enabled = parseBoolOrFail("enabled", enabledRaw)
+        val st = client.setAllowRemote(enabled)
+        if (isJson) CliJson.print(out(), RelayStatusDto.serializer(), st)
+        else out().println("allowRemote=${st.allowRemote}")
+        CliExitCodes.OK
+    }
+}
+
+private class RelayLogoutCommand : SoraSubcommand("logout") {
+    override fun run() = runApi { client, _ ->
+        val res = client.logoutRelay()
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Signed out of Relay.")
+        CliExitCodes.OK
     }
 }
 
@@ -1010,42 +977,36 @@ private class McpCommand : CliktCommand(name = "mcp") {
     override fun help(context: Context): String = "Manage stdio and HTTP MCP servers in ~/.sora/mcp.json."
 
     init {
-        subcommands(McpListCommand(), McpAddCommand(), McpRmCommand(), McpTestCommand())
+        subcommands(
+            McpListCommand(),
+            McpAddCommand(),
+            McpToggleCommand(),
+            McpImportCommand(),
+            McpRmCommand(),
+            McpTestCommand(),
+        )
     }
 
     override fun run() = Unit
 }
 
-private class McpListCommand : CliktCommand(name = "list") {
-    private val holder by requireObject<ControllerHolder>()
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            val snap = controller.mcpConfigStore.load()
-            if (snap.entries.isEmpty()) {
-                holder.env.out.println("No MCP servers configured.")
-            } else {
-                snap.entries.keys.sorted().forEach { name ->
-                    val cfg = snap.servers[name]
-                    val summary = when (cfg) {
-                        is McpServerConfig.Http -> "http: ${cfg.url} (enabled=${cfg.enabled})"
-                        is McpServerConfig.Stdio -> "stdio: ${cfg.command} ${cfg.args.joinToString(" ")} (enabled=${cfg.enabled})".trim()
-                        null -> "invalid config"
-                    }
-                    holder.env.out.println("$name -> $summary")
-                }
+private class McpListCommand : SoraSubcommand("list") {
+    override fun run() = runApi { client, _ ->
+        val list = client.listMcp()
+        if (isJson) {
+            CliJson.print(out(), ListSerializer(McpServerDto.serializer()), list)
+        } else if (list.isEmpty()) {
+            out().println("No MCP servers configured.")
+        } else {
+            list.forEach { m ->
+                out().println("${m.name} -> ${m.transport}: ${m.target} (enabled=${m.enabled})")
             }
-            if (snap.errors.isNotEmpty()) {
-                snap.errors.forEach { holder.env.err.println("Warning: $it") }
-            }
-            0
         }
-        if (code != 0) throw ProgramResult(code)
+        CliExitCodes.OK
     }
 }
 
-private class McpAddCommand : CliktCommand(name = "add") {
-    private val holder by requireObject<ControllerHolder>()
+private class McpAddCommand : SoraSubcommand("add") {
     private val name by argument("name", help = "MCP server name")
     private val url by option("--url", help = "HTTP MCP endpoint URL")
     private val stdio by option("--stdio", help = "Executable command for stdio MCP server")
@@ -1053,174 +1014,276 @@ private class McpAddCommand : CliktCommand(name = "add") {
     private val envPairs by option("--env", help = "Environment variable KEY=VALUE (repeatable)").multiple()
     private val headerPairs by option("--header", help = "HTTP header Name:Value (repeatable)").multiple()
     private val cwd by option("--cwd", help = "Working directory for stdio MCP process")
+    private val disabled by option("--disabled", help = "Create disabled").flag(default = false)
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            if ((url == null) == (stdio == null)) {
-                holder.env.err.println("Specify exactly one of --url or --stdio.")
-                return@withController 2
-            }
-            val cfg = try {
-                if (url != null) {
-                    val headers = parseKeyValues(headerPairs, ':', "Header")
-                    McpServerConfig.Http(url = url!!.trim(), headers = headers)
-                } else {
-                    val envMap = parseKeyValues(envPairs, '=', "Env pair")
-                    McpServerConfig.Stdio(
-                        command = stdio!!.trim(),
-                        args = args,
-                        env = envMap,
-                        cwd = cwd?.trim()?.takeIf { it.isNotEmpty() },
-                    )
-                }
-            } catch (err: IllegalArgumentException) {
-                holder.env.err.println("Error: ${err.message}")
-                return@withController 2
-            }
-            try {
-                controller.mcpConfigStore.upsert(name.trim(), cfg)
-            } catch (err: IllegalArgumentException) {
-                holder.env.err.println("Error: ${err.message}")
-                return@withController 2
-            }
-            LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-            holder.env.out.println("Saved MCP server '$name'.")
-            0
+    override fun run() = runApi { client, _ ->
+        if ((url == null) == (stdio == null)) {
+            failUsage("Specify exactly one of --url or --stdio.")
         }
-        if (code != 0) throw ProgramResult(code)
+        val req = if (url != null) {
+            UpsertMcpServerRequest(
+                transport = "http",
+                url = url!!.trim(),
+                headers = parseKeyValues(headerPairs, ':', "Header"),
+                enabled = !disabled,
+            )
+        } else {
+            UpsertMcpServerRequest(
+                transport = "stdio",
+                command = stdio!!.trim(),
+                args = args,
+                env = parseKeyValues(envPairs, '=', "Env pair"),
+                cwd = cwd?.trim()?.takeIf { it.isNotEmpty() },
+                enabled = !disabled,
+            )
+        }
+        val res = client.upsertMcp(name.trim(), req)
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Saved MCP server '$name'.")
+        CliExitCodes.OK
     }
 
     private fun parseKeyValues(items: List<String>, delimiter: Char, label: String): Map<String, String> =
         buildMap {
             items.forEach { item ->
                 val idx = item.indexOf(delimiter)
-                if (idx <= 0) {
-                    throw IllegalArgumentException("$label must be formatted as Key${delimiter}Value: '$item'")
-                }
+                if (idx <= 0) failUsage("$label must be formatted as Key${delimiter}Value: '$item'")
                 put(item.substring(0, idx).trim(), item.substring(idx + 1).trim())
             }
         }
 }
 
-private class McpRmCommand : CliktCommand(name = "rm") {
-    private val holder by requireObject<ControllerHolder>()
+private class McpToggleCommand : SoraSubcommand("toggle") {
     private val name by argument("name", help = "MCP server name")
+    private val enabledRaw by argument("enabled", help = "true or false")
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            val key = name.trim()
-            val snap = controller.mcpConfigStore.load()
-            if (key !in snap.entries) {
-                holder.env.err.println("MCP server not found: $key")
-                return@withController 1
-            }
-            controller.mcpConfigStore.remove(key)
-            LocalControlClient(controller.paths.serveLockFile).use { it.reloadDaemon() }
-            holder.env.out.println("Removed MCP server '$key'.")
-            0
-        }
-        if (code != 0) throw ProgramResult(code)
+    override fun run() = runApi { client, _ ->
+        val enabled = parseBoolOrFail("enabled", enabledRaw)
+        val res = client.toggleMcp(name.trim(), enabled)
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("MCP server '$name' enabled=$enabled.")
+        CliExitCodes.OK
     }
 }
 
-private class McpTestCommand : CliktCommand(name = "test") {
-    private val holder by requireObject<ControllerHolder>()
+private class McpImportCommand : SoraSubcommand("import") {
+    private val source by argument("source", help = "JSON file path or '-' for stdin")
+    private val originalName by option("--original-name", help = "Optional existing server name when updating single entry")
+
+    override fun run() = runApi { client, _ ->
+        val raw = if (source == "-") {
+            System.`in`.bufferedReader(Charsets.UTF_8).readText()
+        } else {
+            val f = File(source)
+            if (!f.isFile || !f.canRead()) failUsage("File not found: $source")
+            f.readText(Charsets.UTF_8)
+        }
+        val res = client.importMcpRaw(ImportMcpRawRequest(json = raw, originalName = originalName))
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Imported MCP configuration.")
+        CliExitCodes.OK
+    }
+}
+
+private class McpRmCommand : SoraSubcommand("rm") {
+    private val name by argument("name", help = "MCP server name")
+
+    override fun run() = runApi { client, _ ->
+        val key = name.trim()
+        val res = client.deleteMcp(key)
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Removed MCP server '$key'.")
+        CliExitCodes.OK
+    }
+}
+
+private class McpTestCommand : SoraSubcommand("test") {
     private val name by argument("name", help = "Optional MCP server name to test").optional()
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            val snap = controller.mcpConfigStore.load()
-            if (snap.errors.isNotEmpty()) {
-                snap.errors.forEach { holder.env.err.println("Config error: $it") }
-                return@withController 1
-            }
-            val servers = snap.servers
-            val targetName = name?.trim()?.takeIf { it.isNotEmpty() }
-            val targets = if (targetName != null) {
-                val cfg = servers[targetName] ?: run {
-                    holder.env.err.println("MCP server not found: $targetName")
-                    return@withController 1
-                }
-                mapOf(targetName to cfg)
-            } else {
-                servers
-            }
-            if (targets.isEmpty()) {
-                holder.env.out.println("No MCP servers configured.")
-                return@withController 0
-            }
-            var anyFailed = false
-            targets.entries.sortedBy { it.key }.forEach { (serverName, cfg) ->
-                if (!cfg.enabled) {
-                    holder.env.out.println("[SKIP] $serverName (disabled in mcp.json)")
-                    return@forEach
-                }
-                val result = controller.extensionRegistry.probeMcp(serverName, cfg)
-                when (result.state) {
-                    McpProbeState.OK -> holder.env.out.println("[OK]   $serverName (${result.toolCount} tools, ${result.serverName ?: "ready"})")
-                    McpProbeState.AUTH_REQUIRED -> holder.env.out.println("[AUTH] $serverName requires OAuth authorization")
-                    McpProbeState.FAILED, McpProbeState.UNSUPPORTED -> {
-                        anyFailed = true
-                        holder.env.out.println("[FAIL] $serverName: ${result.error ?: "connection failed"}")
-                    }
+    override fun run() = runApi { client, _ ->
+        val targetName = name?.trim()?.takeIf { it.isNotEmpty() }
+        val results = if (targetName != null) listOf(client.probeMcp(targetName)) else client.probeMcpAll()
+        if (isJson) {
+            CliJson.print(out(), ListSerializer(McpServerDto.serializer()), results)
+        } else if (results.isEmpty()) {
+            out().println("No MCP servers configured.")
+        } else {
+            results.forEach { r ->
+                when (r.probeState) {
+                    "OK" -> out().println("[OK]   ${r.name} (${r.toolCount ?: 0} tools)")
+                    "SKIPPED" -> out().println("[SKIP] ${r.name} (disabled)")
+                    "AUTH_REQUIRED" -> out().println("[AUTH] ${r.name} requires OAuth authorization")
+                    else -> out().println("[FAIL] ${r.name}: ${r.error ?: "connection failed"}")
                 }
             }
-            if (anyFailed) 1 else 0
         }
-        if (code != 0) throw ProgramResult(code)
+        val anyFailed = results.any { it.probeState == "FAILED" || it.probeState == "UNSUPPORTED" }
+        if (anyFailed) CliExitCodes.RUNTIME_ERROR else CliExitCodes.OK
     }
 }
 
 private class MemoryCommand : CliktCommand(name = "memory") {
-    override fun help(context: Context): String = "Inspect or sync Memory v3 state."
+    override fun help(context: Context): String = "Inspect, edit, consolidate, export, or sync Memory."
 
     init {
-        subcommands(MemoryStatusCommand(), MemorySyncCommand())
+        subcommands(
+            MemoryStatusCommand(),
+            MemorySnapshotCommand(),
+            MemoryBlocksCommand(),
+            MemoryEntitiesCommand(),
+            MemoryEventsCommand(),
+            MemoryEventAddCommand(),
+            MemoryEventRmCommand(),
+            MemoryConsolidateCommand(),
+            MemorySyncCommand(),
+            MemoryExportCommand(),
+        )
     }
 
     override fun run() = Unit
 }
 
-private class MemoryStatusCommand : CliktCommand(name = "status") {
-    private val holder by requireObject<ControllerHolder>()
-
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.memoryStore.ensure()
-            val ov = controller.memoryStore.overview()
-            holder.env.out.println("Memory v3 · ${controller.paths.memoryDir.absolutePath}")
-            holder.env.out.println("  Blocks:    ${ov.activeBlocks} active, ${ov.archivedBlocks} archived")
-            holder.env.out.println("  Events:    ${ov.activeEvents} active")
-            holder.env.out.println("  Graph:     ${ov.entityCount} entities, ${ov.relationCount} relations")
-            holder.env.out.println("  Pending:   ${ov.pendingProposals} proposals, ${ov.pendingDispatchJobs} dispatch jobs")
-            holder.env.out.println("  Consolidation: ${ov.lastConsolidationAt ?: "never"}")
-            0
+private class MemoryStatusCommand : SoraSubcommand("status") {
+    override fun run() = runApi { client, _ ->
+        val snap = client.getMemorySnapshot()
+        val ov = snap.overview
+        if (isJson) {
+            CliJson.print(out(), io.github.sadami3066.sora.host.server.MemoryOverviewDto.serializer(), ov)
+        } else {
+            out().println("Memory · ${snap.syncStatus.status}")
+            out().println("  Blocks:    ${ov.activeBlocks} active, ${ov.archivedBlocks} archived")
+            out().println("  Events:    ${ov.activeEvents} active")
+            out().println("  Graph:     ${ov.entityCount} entities, ${ov.relationCount} relations")
+            out().println("  Pending:   ${ov.pendingProposals} proposals, ${ov.pendingDispatchJobs} dispatch jobs")
+            out().println("  Consolidation: ${ov.lastConsolidationAt ?: "never"}")
         }
-        if (code != 0) throw ProgramResult(code)
+        CliExitCodes.OK
     }
 }
 
-private class MemorySyncCommand : CliktCommand(name = "sync") {
-    private val holder by requireObject<ControllerHolder>()
+private class MemorySnapshotCommand : SoraSubcommand("snapshot") {
+    private val includeArchived by option("--include-archived", help = "Include archived blocks").flag(default = false)
 
-    override fun run() {
-        val code = holder.withController { controller ->
-            controller.bootstrap()
-            if (controller.relayStore.read() == null) {
-                holder.env.err.println("Not paired to a Relay server. Run `${AppBrand.CLI_NAME} relay pair <link>` first.")
-                return@withController 1
-            }
-            val ok = controller.relayMemorySync.syncNow(manual = true)
-            val state = controller.relayMemorySync.state.value
-            if (ok) {
-                holder.env.out.println("Memory v3 synced successfully (${state.status.name.lowercase()}).")
-                0
-            } else {
-                holder.env.err.println("Memory sync did not complete (status=${state.status}, error=${state.lastErrorCode ?: "none"}). Check `memory status` or account switch state.")
-                1
-            }
+    override fun run() = runApi { client, _ ->
+        val snap = client.getMemorySnapshot(includeArchived)
+        if (isJson) {
+            CliJson.print(out(), MemoryFullSnapshotResponse.serializer(), snap)
+        } else {
+            out().println("Blocks=${snap.blocks.size} Entities=${snap.entities.size} Relations=${snap.relations.size} Events=${snap.events.size}")
         }
-        if (code != 0) throw ProgramResult(code)
+        CliExitCodes.OK
+    }
+}
+
+private class MemoryBlocksCommand : SoraSubcommand("blocks") {
+    override fun run() = runApi { client, _ ->
+        val blocks = client.getMemorySnapshot().blocks
+        if (isJson) CliJson.print(out(), ListSerializer(MemoryBlockDto.serializer()), blocks)
+        else blocks.forEach { b -> out().println("${b.id} [${b.domain}] ${b.title} (${b.slug})") }
+        CliExitCodes.OK
+    }
+}
+
+private class MemoryEntitiesCommand : SoraSubcommand("entities") {
+    override fun run() = runApi { client, _ ->
+        val entities = client.getMemorySnapshot().entities
+        if (isJson) CliJson.print(out(), ListSerializer(MemoryEntityDto.serializer()), entities)
+        else entities.forEach { e -> out().println("${e.id} [${e.entityType}] ${e.canonicalName}") }
+        CliExitCodes.OK
+    }
+}
+
+private class MemoryEventsCommand : SoraSubcommand("events") {
+    private val query by option("--query", "-q", help = "Search filter")
+    private val limit by option("--limit", help = "Max events (10-400)").int().default(100)
+    private val includeHistory by option("--include-history", help = "Include inactive/historical events").flag(default = false)
+
+    override fun run() = runApi { client, _ ->
+        val events = client.listMemoryEvents(query = query, limit = limit, includeHistory = includeHistory)
+        if (isJson) CliJson.print(out(), ListSerializer(MemoryEventDto.serializer()), events)
+        else events.forEach { e -> out().println("${e.id} [${e.eventKind} · ${e.domain}] ${e.summary ?: e.content.take(120)}") }
+        CliExitCodes.OK
+    }
+}
+
+private class MemoryEventAddCommand : SoraSubcommand("event-add") {
+    private val contentParts by argument("content", help = "Event content").multiple(required = true)
+    private val kind by option("--kind", help = "Event kind (FACT, PREFERENCE, GOAL, etc.)").default("FACT")
+    private val domain by option("--domain", help = "Domain (PERSONAL, WORK, etc.)").default("PERSONAL")
+    private val tags by option("--tag", help = "Tag (repeatable)").multiple()
+    private val importance by option("--importance", help = "1-5").int().default(3)
+    private val pinned by option("--pinned", help = "Pin event").flag(default = false)
+
+    override fun run() = runApi { client, _ ->
+        val created = client.createMemoryEvent(
+            CreateMemoryEventRequest(
+                eventKind = kind,
+                content = contentParts.joinToString(" "),
+                tags = tags,
+                domain = domain,
+                importance = importance,
+                pinned = pinned,
+            ),
+        )
+        if (isJson) CliJson.print(out(), MemoryEventDto.serializer(), created)
+        else out().println("Created memory event ${created.id}.")
+        CliExitCodes.OK
+    }
+}
+
+private class MemoryEventRmCommand : SoraSubcommand("event-rm") {
+    private val id by argument("id", help = "Event ID")
+
+    override fun run() = runApi { client, _ ->
+        val res = client.deleteMemoryEvent(id)
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Deleted memory event $id.")
+        CliExitCodes.OK
+    }
+}
+
+private class MemoryConsolidateCommand : SoraSubcommand("consolidate") {
+    override fun run() = runApi { client, _ ->
+        val res = client.consolidateMemory()
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Triggered memory consolidation.")
+        CliExitCodes.OK
+    }
+}
+
+private class MemorySyncCommand : SoraSubcommand("sync") {
+    override fun run() = runApi(needsRelay = true) { client, _ ->
+        val res = client.syncMemory()
+        if (isJson) CliJson.print(out(), HealthResponse.serializer(), res)
+        else out().println("Memory synced successfully.")
+        CliExitCodes.OK
+    }
+}
+
+private class MemoryExportCommand : SoraSubcommand("export") {
+    private val outFile by option("--out", help = "Output markdown file").file(canBeDir = false)
+
+    override fun run() = runApi { client, _ ->
+        val md = client.exportMemoryMarkdown()
+        if (outFile != null) {
+            outFile!!.parentFile?.mkdirs()
+            outFile!!.writeText(md, Charsets.UTF_8)
+            if (isJson) {
+                CliJson.printElement(out(), buildJsonObject {
+                    put("ok", true)
+                    put("path", outFile!!.absolutePath)
+                    put("bytes", outFile!!.length())
+                })
+            } else {
+                out().println("Exported memory -> ${outFile!!.absolutePath}")
+            }
+        } else if (isJson) {
+            CliJson.printElement(out(), buildJsonObject { put("markdown", md) })
+        } else {
+            out().print(md)
+            if (!md.endsWith("\n")) out().println()
+        }
+        CliExitCodes.OK
     }
 }
 

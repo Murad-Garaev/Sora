@@ -335,6 +335,13 @@ export interface HostSettingsDto {
   homeDir: string;
 }
 
+export interface HostCustomModelCostDto {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 export interface HostCustomModelDto {
   id: string;
   name: string;
@@ -343,6 +350,11 @@ export interface HostCustomModelDto {
   supportsImages: boolean;
   reasoning: boolean;
   thinkingLevels: string[];
+  api?: string | null;
+  baseUrl?: string | null;
+  cost?: HostCustomModelCostDto | null;
+  headers?: Record<string, string>;
+  compat?: Record<string, unknown> | null;
 }
 
 export interface HostCustomProviderDto {
@@ -351,7 +363,33 @@ export interface HostCustomProviderDto {
   api: string;
   baseUrl: string;
   keyHint?: string | null;
+  hasApiKey?: boolean;
+  headers?: Record<string, string>;
+  authHeader?: boolean;
+  compat?: Record<string, unknown> | null;
   models: HostCustomModelDto[];
+}
+
+export interface SaveCustomProviderPayload {
+  id?: string;
+  name: string;
+  api: string;
+  baseUrl: string;
+  apiKey: string;
+  clearApiKey?: boolean;
+  headers?: Record<string, string>;
+  authHeader?: boolean;
+  compat?: Record<string, unknown> | null;
+  models: HostCustomModelDto[];
+}
+
+export interface DiscoverCustomModelsPayload {
+  providerId?: string;
+  baseUrl: string;
+  apiKey: string;
+  api: string;
+  headers?: Record<string, string>;
+  authHeader?: boolean;
 }
 
 export interface HostOAuthStatusDto {

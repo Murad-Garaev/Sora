@@ -155,7 +155,7 @@ internal class SseEventHub(
 
     fun hasActiveSubscribers(): Boolean = _liveFrames.subscriptionCount.value > 0
 
-    private fun publish(eventName: String, payload: SseEventPayload) {
+    internal fun publish(eventName: String, payload: SseEventPayload) {
         val encoded = json.encodeToString(SseEventPayload.serializer(), payload)
         val frame = buffer.record(
             eventName = eventName,

@@ -1,4 +1,5 @@
 import type {
+  DiscoverCustomModelsPayload,
   HostAgentDocDto,
   HostArchivedSessionDetailDto,
   HostArchivedSessionSummaryDto,
@@ -61,6 +62,7 @@ import type {
   HostWorkspaceFileReadResponse,
   HostWorkspaceSearchResponse,
   QuestionAnswerInput,
+  SaveCustomProviderPayload,
 } from "./types";
 
 async function readErrorPayload(resp: Response): Promise<{ message: string; code?: string }> {
@@ -516,14 +518,7 @@ export class HostClient {
     return this.request("/api/v1/providers/custom");
   }
 
-  saveCustomProvider(body: {
-    id?: string;
-    name: string;
-    api: string;
-    baseUrl: string;
-    apiKey: string;
-    models: HostCustomModelDto[];
-  }): Promise<HostCustomProviderDto> {
+  saveCustomProvider(body: SaveCustomProviderPayload): Promise<HostCustomProviderDto> {
     if (body.id) {
       return this.request(`/api/v1/providers/custom/${encodeURIComponent(body.id)}`, {
         method: "PUT",
@@ -542,11 +537,9 @@ export class HostClient {
     });
   }
 
-  discoverCustomModels(body: {
-    baseUrl: string;
-    apiKey: string;
-    api: string;
-  }): Promise<{ models: string[]; detailedModels: HostCustomModelDto[] }> {
+  discoverCustomModels(
+    body: DiscoverCustomModelsPayload,
+  ): Promise<{ models: string[]; detailedModels: HostCustomModelDto[] }> {
     return this.request("/api/v1/providers/custom/discover", {
       method: "POST",
       body: JSON.stringify(body),

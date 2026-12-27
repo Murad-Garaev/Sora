@@ -92,25 +92,37 @@ pnpm dev:desktop
 
 ## 命令行
 
-宿主服务同时提供命令行：
+同一套宿主二进制提供了**面向智能体与程序调用的 CLI**（`sora`）。命令默认会通过 `~/.sora/cache/serve.lock` 自动附着到运行中的 `sora serve` / 桌面端宿主服务（保证中继、远程 Bot、群组与 Super 在线且避免双进程冲突），无常驻服务时自动拉起临时进程内回环服务（`--daemon auto|attach|standalone`）。
 
 | 命令 | 用途 |
 | --- | --- |
 | `sora init` | 初始化 `~/.sora`，选择默认服务商与模型、保存密钥，可选立即配对中继。 |
-| `sora serve` | 运行后台宿主服务（中继、定时任务、记忆同步、本机回环控制接口）。 |
-| `sora web` | 打开由本地宿主服务支撑的 Web 工作台。 |
-| `sora status` | 查看宿主服务状态或本地配置摘要。 |
-| `sora doctor [--json]` | 运行环境、凭据、记忆、Bot、中继与 MCP 诊断。 |
-| `sora bot add / list / rm / config` | 管理 Bot。 |
-| `sora provider list / set-key / rm-key / default` | 查看服务商、保存密钥、设置默认值。 |
-| `sora session list / rename / delete / export` | 管理会话。 |
-| `sora relay pair / login / status / logout` | 配对并管理中继账号。 |
-| `sora relay devices list / rename / revoke` | 管理已配对设备。 |
-| `sora mcp list / add / rm / test` | 管理 MCP 连接器。 |
-| `sora memory status / sync` | 查看并同步 Memory v3。 |
-| `sora service install / start / stop / status / logs` | 把宿主服务安装为后台服务。 |
+| `sora serve` / `sora web` | 运行后台宿主服务，或打开由本地宿主支撑的 Web 工作台。 |
+| `sora daemon status / reload / stop` | 查看、重载或停止运行中的宿主服务。 |
+| `sora status` / `sora doctor [--json] [--export]` | 查看服务状态或运行诊断（支持 JSON 与脱敏 Markdown 导出）。 |
+| `sora bot list / show / add / update / rm / config` | 管理本机与远程 Bot。 |
+| `sora bot policy / instructions / models / set-model` | 查看或更新 Bot 权限策略、`AGENTS.md` 与模型。 |
+| `sora bot send / steer / followup / abort / retry / compact / reset / rewind` | 驱动本机或远程 Bot 对话、纠偏、追加跟进、回退或重置。 |
+| `sora bot history / archives / archive-read / export / goal / jobs` | 读取历史与归档、导出 JSONL、控制目标与后台任务。 |
+| `sora group list / show / create / update / delete / invite / kick / messages / send / stop / retry` | 创建并驱动跨端群组（支持 `@mention` 与附件）。 |
+| `sora super status / host / models / set-model / team / send / abort / compact / reset / inspect / stop-bot / settings / instructions / card` | 控制 Super 协调器、主设备切换、团队与被派发 Bot。 |
+| `sora term list / open / send / read / close` 与 `sora exec` | 管理本机/远程 PTY 终端，或非交互执行命令并透传退出码。 |
+| `sora fs roots / ls / read / download / upload / mkdir / mv / rm / search / git-status / git-diff` | 操作本机/远程 Bot 工作区或设备文件系统根目录。 |
+| `sora artifact fetch` | 下载 Bot 会话或群组中交付的产物文件。 |
+| `sora question list / answer / dismiss` | 查看并响应 Bot、Super 与群组的待确认提问。 |
+| `sora provider list / set-key / rm-key / default` | 管理内置服务商、密钥与全局默认模型。 |
+| `sora provider custom list / add / update / rm / discover` 与 `web-search` | 管理自定义第三方服务商（请求头、compat、模型发现）与搜索密钥。 |
+| `sora config list / get / set` | 读取或更新宿主配置（包括 `servePort`、默认模型与行为项）。 |
+| `sora relay pair / login / status / allow-remote / logout` 与 `devices list / rename / revoke` | 配对并管理中继账号与已配对设备。 |
+| `sora mcp list / add / toggle / import / rm / test` | 管理 stdio 与 HTTP MCP 连接器。 |
+| `sora skill list / show / install / toggle / rm` 与 `sora market list / install` | 管理技能与安装市场条目。 |
+| `sora timer list / add / toggle / run-now / rm` 与 `sora inbox list / mark / clear / rm` | 管理跨端定时任务与复核收件箱。 |
+| `sora memory status / snapshot / blocks / entities / events / event-add / event-rm / consolidate / sync / export` | 查看、写入、整理、导出并同步记忆。 |
+| `sora service install / start / stop / status / logs` | 把宿主服务安装为系统后台服务。 |
 
-通用选项包括 `--home`（数据目录）、`--model provider/model`、`--thinking off|low|medium|high|xhigh|max`、`--bot`、`-p/--print`（单次非交互提问）、`-c`（继续最近的会话）以及 `--super`（直接面向 Sora 调度线程）。
+程序化选项包括：`--json`（stdout 输出纯净 JSON/JSONL，杂散日志自动重定向至 stderr）、`--mode text|json|rpc`（`--mode rpc` 基于宿主与 SSE 提供 stdio JSON-RPC 2.0）、`--daemon auto|attach|standalone`、`--relay-wait <秒>`、`--bot`、`--group`、`--mention`、`--super`、`--attach <文件>`、`--image <图片>`、`@file` 简写、`--steer`、`--followup`、`--async`、`--timeout <秒>`、`--on-question fail|dismiss|wait`、`-p/--print`、`-c/--continue`、`-r/--resume`、`--model provider/model` 以及 `--thinking off|low|medium|high|xhigh|max`。
+
+退出码约定：`0` 成功，`1` 运行或远程错误，`2` 参数/校验错误，`3` 服务不可用/忙碌/冲突，`4` 超时，`5` 出现待人工确认的提问（`--on-question fail`）。
 
 ## 通过中继配对
 

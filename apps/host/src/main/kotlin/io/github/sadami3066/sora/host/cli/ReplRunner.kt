@@ -4,12 +4,16 @@ import io.github.sadami3066.sora.host.brand.AppBrand
 import io.github.sadami3066.sora.host.config.ResolvedBotContext
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.runtime.ModelConfig
+import io.github.sadami3066.sora.runtime.PendingQuestion
+import io.github.sadami3066.sora.runtime.QuestionAnswer
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
 import java.io.File
 import java.io.PrintStream
+import java.util.Collections
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
@@ -82,10 +86,13 @@ object ReplRunner {
 
         val activeTurnDone = AtomicReference<CompletableDeferred<Unit>?>(null)
         val turnRunning = AtomicBoolean(false)
+        val inlineQuestionActive = AtomicBoolean(false)
+        val deferredQuestions = ConcurrentLinkedQueue<PendingQuestion>()
         val activeSessionId = AtomicReference(opened?.sessionId)
         val isSuperActive = AtomicBoolean(superMode)
 
         terminal.handle(Terminal.Signal.INT) {
+            if (inlineQuestionActive.get()) return@handle
             if (turnRunning.get()) {
                 if (isSuperActive.get()) {
                     controller.superOrchestrator.abortSuper()
@@ -99,6 +106,24 @@ object ReplRunner {
             val label = card.title?.takeIf { it.isNotBlank() } ?: card.type
             out.println("\n[card] $label")
             out.flush()
+        }
+        val handledQuestionIds = Collections.synchronizedSet(HashSet<String>())
+        val questionWatcher: Job = launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.questionCenter.pending.collect { list ->
+                val targetSid = if (isSuperActive.get()) SuperRuntime.SUPER_THREAD_SESSION_ID else activeSessionId.get()
+                val hit = targetSid?.let { sid -> list.firstOrNull { it.sessionId == sid } } ?: return@collect
+                if (!handledQuestionIds.add(hit.requestId)) return@collect
+                if (turnRunning.get()) {
+                    inlineQuestionActive.set(true)
+                    try {
+                        promptQuestionInline(controller, reader, hit, out, err)
+                    } finally {
+                        inlineQuestionActive.set(false)
+                    }
+                } else {
+                    deferredQuestions.offer(hit)
+                }
+            }
         }
 
         val eventPrinter = EventStreamPrinter(out, err)
@@ -133,6 +158,18 @@ object ReplRunner {
             var lastIdleInterruptAt = 0L
 
             while (true) {
+                while (true) {
+                    val pendingQ = deferredQuestions.poll() ?: break
+                    val stillPending = controller.questionCenter.pending.value.any { it.requestId == pendingQ.requestId }
+                    if (stillPending) {
+                        inlineQuestionActive.set(true)
+                        try {
+                            promptQuestionInline(controller, reader, pendingQ, out, err)
+                        } finally {
+                            inlineQuestionActive.set(false)
+                        }
+                    }
+                }
                 val promptLabel = buildPrompt(resolvedBot, superMode)
                 val rawLine = try {
                     withContext(Dispatchers.IO) { reader.readLine(promptLabel) }
@@ -222,6 +259,7 @@ object ReplRunner {
             0
         } finally {
             answerCardUnsub()
+            questionWatcher.cancel()
             botCollector.cancel()
             superCollector?.cancel()
             if (initialEphemeralPath != null) {
@@ -441,8 +479,18 @@ object ReplRunner {
             "steer" -> {
                 if (arg.isBlank()) {
                     err.println("Usage: /steer <message>")
+                } else if (superMode) {
+                    if (controller.superOrchestrator.threadState.value.busy) {
+                        controller.superOrchestrator.steer(arg, emptyList())
+                        out.println("Steered active Super turn.")
+                    } else {
+                        err.println("No active Super turn in progress — send your message directly instead.")
+                    }
+                } else if (sessionId != null && sessionId in controller.runtimeHost.busySessionIds.value) {
+                    controller.runtimeHost.steer(sessionId, arg, emptyList())
+                    out.println("Steered active turn.")
                 } else {
-                    err.println("No active turn in progress — send your message directly instead of /steer.")
+                    err.println("No active turn in progress — send your message directly instead.")
                 }
                 SlashResult.HANDLED
             }
@@ -450,8 +498,13 @@ object ReplRunner {
             "followup" -> {
                 if (arg.isBlank()) {
                     err.println("Usage: /followup <message>")
+                } else if (superMode) {
+                    err.println("/followup is not supported in Super mode — use /steer instead.")
+                } else if (sessionId != null && sessionId in controller.runtimeHost.busySessionIds.value) {
+                    controller.runtimeHost.followUp(sessionId, arg, emptyList())
+                    out.println("Queued follow-up message.")
                 } else {
-                    err.println("No active turn in progress — send your message directly instead of /followup.")
+                    err.println("No active turn in progress — send your message directly instead.")
                 }
                 SlashResult.HANDLED
             }
@@ -584,6 +637,61 @@ object ReplRunner {
     private fun buildTerminal(): Terminal =
         runCatching { TerminalBuilder.builder().system(true).build() }
             .getOrElse { TerminalBuilder.builder().dumb(true).build() }
+
+    private suspend fun promptQuestionInline(
+        controller: SoraController,
+        reader: LineReader,
+        pending: PendingQuestion,
+        out: PrintStream,
+        err: PrintStream,
+    ) {
+        out.println("\n[question] Confirmation required (${pending.requestId.take(8)}):")
+        val answers = ArrayList<QuestionAnswer>()
+        try {
+            for (q in pending.questions) {
+                out.println("  ${q.question}")
+                q.options.forEachIndexed { idx, opt ->
+                    val desc = opt.description?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                    out.println("    [${idx + 1}] ${opt.label}$desc")
+                }
+                val promptHint = if (q.multiSelect) {
+                    "  answer (numbers comma-separated, text, or blank to skip)> "
+                } else {
+                    "  answer (number, text, or blank to skip)> "
+                }
+                val raw = withContext(Dispatchers.IO) {
+                    reader.readLine(promptHint)
+                }.trim()
+                if (raw.isEmpty()) {
+                    answers.add(QuestionAnswer(questionId = q.id, skipped = true))
+                } else if (q.multiSelect) {
+                    val tokens = raw.split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+                    val picked = tokens.mapNotNull { tok ->
+                        val num = tok.toIntOrNull()
+                        if (num != null && num in 1..q.options.size) q.options[num - 1].label else null
+                    }.distinct()
+                    if (picked.isNotEmpty() && picked.size == tokens.size) {
+                        answers.add(QuestionAnswer(questionId = q.id, selected = picked))
+                    } else if (picked.isNotEmpty()) {
+                        answers.add(QuestionAnswer(questionId = q.id, selected = picked, custom = raw))
+                    } else {
+                        answers.add(QuestionAnswer(questionId = q.id, custom = raw))
+                    }
+                } else {
+                    val num = raw.toIntOrNull()
+                    if (num != null && num in 1..q.options.size) {
+                        answers.add(QuestionAnswer(questionId = q.id, selected = listOf(q.options[num - 1].label)))
+                    } else {
+                        answers.add(QuestionAnswer(questionId = q.id, custom = raw))
+                    }
+                }
+            }
+            controller.questionCenter.answer(pending.requestId, answers)
+        } catch (_: Exception) {
+            err.println("[question] cancelled")
+            runCatching { controller.questionCenter.cancel(pending.requestId) }
+        }
+    }
 
     private class EventStreamPrinter(
         private val out: PrintStream,

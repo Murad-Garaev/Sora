@@ -453,11 +453,11 @@ class LocalControlServerApiTest {
     fun milestone3RoutesSupportCustomProvidersWebSearchMemoryCrudMcpSkillsAndTimers() = runBlocking {
         val port = server.start()
 
-        // Custom provider CRUD
+        // Custom provider CRUD (including keyless, advanced fields, keyHint, and /discover fallback)
         val createdCustom = http.newCall(
             authReq(port, "/api/v1/providers/custom")
                 .post(
-                    """{"name":"My Local LLM","api":"openai-completions","baseUrl":"http://127.0.0.1:11434/v1","apiKey":"sk-local-test-1234","models":[{"id":"qwen3-coder","name":"Qwen3 Coder","reasoning":true,"thinkingLevels":["OFF","MEDIUM","HIGH"]}]}"""
+                    """{"name":"My Local LLM","api":"openai-completions","baseUrl":"http://127.0.0.1:11434/v1","apiKey":"sk-local-test-1234","headers":{"X-Custom":"yes"},"authHeader":true,"compat":{"supportsDeveloperRole":false},"models":[{"id":"qwen3-coder","name":"Qwen3 Coder","contextWindow":131072,"maxTokens":8192,"supportsImages":true,"reasoning":true,"thinkingLevels":["OFF","MEDIUM","HIGH"],"api":"openai-responses","cost":{"input":0.5,"output":1.5,"cacheRead":0.1,"cacheWrite":0.2},"headers":{"X-Model":"1"},"compat":{"thinkingFormat":"qwen"}}]}"""
                         .toRequestBody("application/json".toMediaType()),
                 )
                 .build(),
@@ -467,6 +467,72 @@ class LocalControlServerApiTest {
         }
         val customId = createdCustom["id"]!!.jsonPrimitive.content
         assertTrue(createdCustom["keyHint"]!!.jsonPrimitive.content.contains("••"))
+        assertEquals("true", createdCustom["hasApiKey"]!!.jsonPrimitive.content)
+        assertEquals("true", createdCustom["authHeader"]!!.jsonPrimitive.content)
+        assertEquals("yes", createdCustom["headers"]!!.jsonObject["X-Custom"]!!.jsonPrimitive.content)
+
+        // GET /api/v1/providers returns masked keyHint for custom provider
+        http.newCall(authReq(port, "/api/v1/providers").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val providersArr = json.parseToJsonElement(resp.body.string()).jsonArray
+            val found = providersArr.first { it.jsonObject["id"]!!.jsonPrimitive.content == customId }.jsonObject
+            assertEquals("true", found["isCustom"]!!.jsonPrimitive.content)
+            assertTrue(found["keyHint"]!!.jsonPrimitive.content.contains("••"))
+        }
+
+        // Loopback discovery server verifying stored-key & header fallback via providerId
+        var seenAuth: String? = null
+        var seenHeader: String? = null
+        val mockServer = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/v1/models") { exchange ->
+            seenAuth = exchange.requestHeaders.getFirst("Authorization")
+            seenHeader = exchange.requestHeaders.getFirst("X-Custom")
+            val payload = """{"data":[{"id":"demo-vision","name":"Demo Vision","context_length":128000,"max_output_tokens":16384,"architecture":{"input_modalities":["text","image"]},"supported_parameters":["reasoning"],"pricing":{"prompt":"0.000002","completion":"0.000006"}}]}"""
+                .toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        mockServer.start()
+        try {
+            val mockPort = mockServer.address.port
+            val discoveredJson = http.newCall(
+                authReq(port, "/api/v1/providers/custom/discover")
+                    .post(
+                        """{"providerId":"$customId","baseUrl":"http://127.0.0.1:$mockPort/v1","apiKey":"","api":"openai-completions"}"""
+                            .toRequestBody("application/json".toMediaType()),
+                    )
+                    .build(),
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                json.parseToJsonElement(resp.body.string()).jsonObject
+            }
+            assertEquals("Bearer sk-local-test-1234", seenAuth)
+            assertEquals("yes", seenHeader)
+            val dm = discoveredJson["detailedModels"]!!.jsonArray.single().jsonObject
+            assertEquals("demo-vision", dm["id"]!!.jsonPrimitive.content)
+            assertEquals("128000", dm["contextWindow"]!!.jsonPrimitive.content)
+            assertEquals("16384", dm["maxTokens"]!!.jsonPrimitive.content)
+            assertEquals("true", dm["supportsImages"]!!.jsonPrimitive.content)
+            assertEquals("true", dm["reasoning"]!!.jsonPrimitive.content)
+            assertEquals("2.0", dm["cost"]!!.jsonObject["input"]!!.jsonPrimitive.content)
+        } finally {
+            mockServer.stop(0)
+        }
+
+        // Clear key via PUT -> keyless custom provider remains valid & keyHint becomes null
+        http.newCall(
+            authReq(port, "/api/v1/providers/custom/$customId")
+                .put(
+                    """{"name":"My Local LLM","api":"openai-completions","baseUrl":"http://127.0.0.1:11434/v1","apiKey":"","clearApiKey":true,"models":[{"id":"qwen3-coder","name":"Qwen3 Coder"}]}"""
+                        .toRequestBody("application/json".toMediaType()),
+                )
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val updated = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("false", updated["hasApiKey"]!!.jsonPrimitive.content)
+        }
 
         http.newCall(authReq(port, "/api/v1/providers/custom").get().build()).execute().use { resp ->
             assertEquals(200, resp.code)
@@ -1366,6 +1432,85 @@ class LocalControlServerApiTest {
             val obj = json.parseToJsonElement(resp.body.string()).jsonObject
             assertTrue("status" in obj)
             assertTrue("candidates" in obj)
+        }
+    }
+
+    @Test
+    fun customProviderRejectsDuplicateModelsDiscoverRespectsExplicitEmptyHeadersAndSettingsValidatesServePort(): Unit = runBlocking {
+        val port = server.start()
+
+        // 1. Duplicate model IDs return 400
+        http.newCall(
+            authReq(port, "/api/v1/providers/custom")
+                .post(
+                    """{"id":"dup-prov","name":"Dup","api":"openai-completions","baseUrl":"https://example.invalid/v1","models":[{"id":"m1","name":"One"},{"id":"m1","name":"Two"}]}"""
+                        .toRequestBody("application/json".toMediaType()),
+                )
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(400, resp.code)
+            assertTrue(resp.body.string().contains("Duplicate model ID"))
+        }
+
+        // 2. Discover respects explicit empty headers / authHeader=false instead of falling back to stored headers
+        var seenCustomHeader: String? = null
+        var seenAuthHeader: String? = null
+        val stub = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val stubPort = stub.address.port
+        try {
+            stub.createContext("/v1/models") { ex ->
+                seenCustomHeader = ex.requestHeaders.getFirst("X-Stored")
+                seenAuthHeader = ex.requestHeaders.getFirst("Authorization")
+                val body = """{"data":[{"id":"stub-m1"}]}""".toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            stub.start()
+
+            http.newCall(
+                authReq(port, "/api/v1/providers/custom")
+                    .post(
+                        """{"id":"hdr-prov","name":"Hdr","api":"openai-completions","baseUrl":"http://127.0.0.1:$stubPort/v1","apiKey":"sk-stored","headers":{"X-Stored":"secret"},"authHeader":true,"models":[{"id":"m1","name":"One"}]}"""
+                            .toRequestBody("application/json".toMediaType()),
+                    )
+                    .build(),
+            ).execute().use { resp ->
+                assertEquals(201, resp.code)
+            }
+
+            http.newCall(
+                authReq(port, "/api/v1/providers/custom/discover")
+                    .post(
+                        """{"providerId":"hdr-prov","baseUrl":"http://127.0.0.1:$stubPort/v1","api":"openai-completions","headers":{},"authHeader":false}"""
+                            .toRequestBody("application/json".toMediaType()),
+                    )
+                    .build(),
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+            }
+            assertEquals(null, seenCustomHeader)
+            assertEquals("Bearer sk-stored", seenAuthHeader)
+        } finally {
+            stub.stop(0)
+        }
+
+        // 3. PATCH /v1/settings validates and persists servePort
+        http.newCall(
+            authReq(port, "/api/v1/settings")
+                .patch("""{"servePort":70000}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(400, resp.code)
+        }
+        http.newCall(
+            authReq(port, "/api/v1/settings")
+                .patch("""{"servePort":19876}""".toRequestBody("application/json".toMediaType()))
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+            assertEquals("19876", obj["servePort"]!!.jsonPrimitive.content)
         }
     }
 }

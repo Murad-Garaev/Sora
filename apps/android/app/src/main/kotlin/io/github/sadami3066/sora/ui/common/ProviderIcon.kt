@@ -50,6 +50,7 @@ internal val ProviderDrawables: Map<String, Int> = mapOf(
     "qwen-token-plan" to R.drawable.provider_qwen_token_plan,
     "qwen-token-plan-cn" to R.drawable.provider_qwen_token_plan_cn,
     "qwen-token-plan-individual" to R.drawable.provider_qwen_token_plan_individual,
+    "qwen-token-plan-individual-cn" to R.drawable.provider_qwen_token_plan_individual_cn,
     "radius" to R.drawable.provider_radius,
     "together" to R.drawable.provider_together,
     "typesafe" to R.drawable.provider_typesafe,

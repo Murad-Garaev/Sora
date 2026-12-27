@@ -17,6 +17,7 @@ export function Select({
   placeholder,
   ariaLabel,
   size = "md",
+  disabled = false,
   className = "",
 }: {
   value: string;
@@ -25,6 +26,7 @@ export function Select({
   placeholder?: string;
   ariaLabel?: string;
   size?: "sm" | "md";
+  disabled?: boolean;
   className?: string;
 }) {
   const pushedRef = useRef(false);
@@ -53,10 +55,15 @@ export function Select({
   const selectedOption = options.find((opt) => opt.value === value);
 
   return (
-    <SelectPrimitive.Root value={value} onValueChange={onValueChange} onOpenChange={handleOpenChange}>
+    <SelectPrimitive.Root
+      value={value}
+      disabled={disabled}
+      onValueChange={onValueChange}
+      onOpenChange={handleOpenChange}
+    >
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
-        className={`inline-flex items-center justify-between gap-2 whitespace-nowrap transition-[background-color,border-color] duration-150 hover:bg-[var(--pi-hover)] ${triggerSize} ${className}`}
+        className={`inline-flex items-center justify-between gap-2 whitespace-nowrap transition-[background-color,border-color] duration-150 hover:bg-[var(--pi-hover)] disabled:cursor-not-allowed disabled:opacity-50 ${triggerSize} ${className}`}
         style={{
           background: size === "sm" ? "transparent" : "var(--pi-input-bg)",
           border: size === "sm" ? "1px solid transparent" : "1px solid var(--pi-border-subtle)",

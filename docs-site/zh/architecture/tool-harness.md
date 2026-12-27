@@ -137,7 +137,7 @@ Shell 执行由 `core/runtime` 的 `HostEnvironmentProvider` / `DynamicHostAcces
 
 模型通过 `core/runtime` 的 `ProviderCatalog` / `ProviderDirectory` 解析：
 
-- **42 个内置 Provider** 来自 Kotlin SDK 的模型目录（API Key 或 OAuth），外加用户配置的任意 OpenAI 兼容端点。
+- **43 个内置 Provider** 来自 Kotlin SDK 的模型目录（API Key 或 OAuth），外加用户配置的任意 OpenAI 兼容端点。
 - `ModelConfig` 携带 `providerId`、`modelId` 与 `thinkingLevel`（`off`、`low`、`medium`、`high`、`xhigh`、`max`）。目录会把请求的配置解析为可用的 Provider/模型，模型下线时安全回退。
 - 凭据通过 `CredentialStore` 读取，底层是平台密钥存储（Android 使用 Android Keystore 密钥的 AES/GCM；Host 使用加密保险库）。OAuth 流程与 API Key 分开保存。
 - 同一层也服务于记忆整合与标题生成，各有自己的模型路由，辅助调用不会阻塞主轮次。

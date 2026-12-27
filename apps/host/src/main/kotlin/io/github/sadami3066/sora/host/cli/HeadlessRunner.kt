@@ -1,13 +1,18 @@
 package io.github.sadami3066.sora.host.cli
 
 import io.github.sadami3066.sora.host.core.SoraController
+import io.github.sadami3066.sora.runtime.ImagePart
 import io.github.sadami3066.sora.runtime.ModelConfig
+import io.github.sadami3066.sora.runtime.PendingQuestion
 import io.github.sadami3066.sora.runtime.RunStatus
 import io.github.sadami3066.sora.runtime.RuntimeEvent
 import io.github.sadami3066.sora.runtime.SuperRuntime
 import io.github.sadami3066.sora.runtime.ThinkingLevel
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileReader
 import java.io.PrintStream
+import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
@@ -15,8 +20,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 enum class CliOutputMode {
@@ -35,12 +46,19 @@ data class SessionLaunchOptions(
     val thinking: ThinkingLevel? = null,
     val superMode: Boolean = false,
     val noSession: Boolean = false,
+    val images: List<File> = emptyList(),
+    val attachments: List<File> = emptyList(),
+    val timeoutSeconds: Int = 0,
+    val onQuestion: QuestionPolicy = QuestionPolicy.FAIL,
+    val showThinking: Boolean = false,
 )
 
 /**
- * Runs one-shot `-p` prompts in either clean plain-text output or structured JSONL (`--mode json`).
+ * Runs one-shot `-p` prompts in local standalone/ad-hoc mode (clean text or JSONL output).
  */
 object HeadlessRunner {
+    private val headerJson = Json { ignoreUnknownKeys = true }
+
     suspend fun runSingleTurn(
         controller: SoraController,
         options: SessionLaunchOptions,
@@ -58,7 +76,27 @@ object HeadlessRunner {
             controller.botRegistry.resolveForCwd(options.cwd)
         }
         val workDir = File(resolvedBot.effectiveCwd)
-        val expandedPrompt = controller.expandPromptCommand(workDir.absolutePath, prompt)
+        val attachmentNotes = options.attachments.map { file ->
+            if (!file.isFile || !file.canRead()) {
+                throw IllegalArgumentException("Attachment file not found or unreadable: ${file.path}")
+            }
+            "[Attached file: ${file.name} (${file.canonicalPath})]"
+        }
+        val imageParts = CliAttachments.encodeImages(options.images).map {
+            ImagePart(data = it.data, mimeType = it.mimeType, path = it.name)
+        }
+        val combinedPrompt = buildString {
+            if (attachmentNotes.isNotEmpty()) {
+                append(attachmentNotes.joinToString("\n"))
+                if (prompt.isNotBlank()) append("\n\n")
+            }
+            append(prompt)
+        }.trim()
+        val expandedPrompt = if (combinedPrompt.isNotBlank()) {
+            controller.expandPromptCommand(workDir.absolutePath, combinedPrompt)
+        } else {
+            ""
+        }
 
         if (options.noSession && (options.continueLast || !options.resumeSessionId.isNullOrBlank())) {
             throw IllegalArgumentException("--no-session cannot be combined with --continue or --resume.")
@@ -70,6 +108,7 @@ object HeadlessRunner {
                 workDir = workDir,
                 options = options,
                 expandedPrompt = expandedPrompt,
+                images = imageParts,
                 outputMode = outputMode,
                 out = out,
                 err = err,
@@ -96,14 +135,17 @@ object HeadlessRunner {
             }
 
             val outcome = collectTurnEvents(
+                controller = controller,
+                targetSessionId = sessionId,
                 events = controller.runtimeHost.events
                     .filter { it.sessionId == sessionId }
                     .map { it.event },
                 outputMode = outputMode,
+                options = options,
                 out = out,
                 err = err,
             ) {
-                controller.runtimeHost.send(sessionId, expandedPrompt)
+                controller.runtimeHost.send(sessionId, expandedPrompt, imageParts)
             }
 
             val usage = controller.runtimeHost.usage(sessionId)
@@ -119,7 +161,7 @@ object HeadlessRunner {
                     },
                 )
             }
-            if (outcome.ok) 0 else 1
+            outcome.exitCode
         } finally {
             if (options.noSession) {
                 runCatching { controller.runtimeHost.closeSession(sessionId) }
@@ -133,6 +175,7 @@ object HeadlessRunner {
         workDir: File,
         options: SessionLaunchOptions,
         expandedPrompt: String,
+        images: List<ImagePart>,
         outputMode: CliOutputMode,
         out: PrintStream,
         err: PrintStream,
@@ -161,37 +204,61 @@ object HeadlessRunner {
         }
 
         val outcome = collectTurnEvents(
+            controller = controller,
+            targetSessionId = SuperRuntime.SUPER_THREAD_SESSION_ID,
             events = controller.superOrchestrator.superThreadEvents,
             outputMode = outputMode,
+            options = options,
             out = out,
             err = err,
         ) {
-            controller.superOrchestrator.send(expandedPrompt, emptyList())
+            controller.superOrchestrator.send(expandedPrompt, images)
         }
-        return if (outcome.ok) 0 else 1
+        return outcome.exitCode
     }
 
     private suspend fun collectTurnEvents(
+        controller: SoraController,
+        targetSessionId: String,
         events: Flow<RuntimeEvent>,
         outputMode: CliOutputMode,
+        options: SessionLaunchOptions,
         out: PrintStream,
         err: PrintStream,
         sendAction: suspend () -> Unit,
     ): RunOutcome = coroutineScope {
         val done = CompletableDeferred<RunOutcome>()
+        val handledQuestions = HashSet<String>()
+        val questionJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.questionCenter.pending.collect { pendingList ->
+                val hit = pendingList.firstOrNull { it.sessionId == targetSessionId } ?: return@collect
+                if (!handledQuestions.add(hit.requestId)) return@collect
+                emitLocalQuestion(out, err, outputMode == CliOutputMode.JSON, hit)
+                when (options.onQuestion) {
+                    QuestionPolicy.FAIL -> done.complete(RunOutcome(exitCode = CliExitCodes.QUESTION_REQUIRED, error = "question_required"))
+                    QuestionPolicy.DISMISS -> runCatching { controller.questionCenter.cancel(hit.requestId) }
+                    QuestionPolicy.WAIT -> Unit
+                }
+            }
+        }
         val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
             var printedAnyText = false
             events.collect { event ->
                 when (event) {
-                    is RuntimeEvent.ReasoningDelta -> if (outputMode == CliOutputMode.JSON) {
-                        emitJson(
-                            out,
-                            buildJsonObject {
-                                put("type", "thinking_delta")
-                                put("runId", event.runId)
-                                put("text", event.text)
-                            },
-                        )
+                    is RuntimeEvent.ReasoningDelta -> {
+                        if (outputMode == CliOutputMode.JSON) {
+                            emitJson(
+                                out,
+                                buildJsonObject {
+                                    put("type", "thinking_delta")
+                                    put("runId", event.runId)
+                                    put("text", event.text)
+                                },
+                            )
+                        } else if (options.showThinking) {
+                            err.print(event.text)
+                            err.flush()
+                        }
                     }
 
                     is RuntimeEvent.TextDelta -> {
@@ -266,7 +333,12 @@ object HeadlessRunner {
                                 },
                             )
                         }
-                        done.complete(RunOutcome(ok = event.status == RunStatus.DONE, error = null))
+                        done.complete(
+                            RunOutcome(
+                                exitCode = if (event.status == RunStatus.DONE) CliExitCodes.OK else CliExitCodes.RUNTIME_ERROR,
+                                error = null,
+                            ),
+                        )
                     }
 
                     is RuntimeEvent.RunFailed -> {
@@ -282,7 +354,7 @@ object HeadlessRunner {
                         } else {
                             err.println("Error: ${event.message}")
                         }
-                        done.complete(RunOutcome(ok = false, error = event.message))
+                        done.complete(RunOutcome(exitCode = CliExitCodes.RUNTIME_ERROR, error = event.message))
                     }
 
                     else -> Unit
@@ -291,8 +363,23 @@ object HeadlessRunner {
         }
         try {
             sendAction()
-            done.await()
+            val waited = if (options.timeoutSeconds > 0) {
+                withTimeoutOrNull(options.timeoutSeconds.toLong() * 1_000L) { done.await() }
+            } else {
+                done.await()
+            }
+            waited ?: run {
+                CliJson.emitError(
+                    err,
+                    outputMode == CliOutputMode.JSON,
+                    "Timed out after ${options.timeoutSeconds}s",
+                    code = "timeout",
+                    exitCode = CliExitCodes.TIMEOUT,
+                )
+                RunOutcome(exitCode = CliExitCodes.TIMEOUT, error = "timeout")
+            }
         } finally {
+            questionJob.cancel()
             collectorJob.cancel()
         }
     }
@@ -305,15 +392,74 @@ object HeadlessRunner {
     ) = when {
         options.noSession -> controller.runtimeHost.openAdhocDirectorySession(workDir)
         !options.resumeSessionId.isNullOrBlank() -> {
-            val targetBot = controller.botRegistry.findBot(options.resumeSessionId)
+            val prefix = options.resumeSessionId.trim()
+            val targetBot = controller.botRegistry.findBot(prefix)
                 ?: controller.botRegistry.listAllBots().firstOrNull {
-                    controller.runtimeHost.botSessionId(it.id)?.startsWith(options.resumeSessionId) == true
+                    controller.runtimeHost.botSessionId(it.id)?.startsWith(prefix) == true
                 }
-                ?: throw IllegalArgumentException("Session or bot not found: ${options.resumeSessionId}")
-            controller.runtimeHost.openBotSession(targetBot.id)
+            if (targetBot != null) {
+                controller.runtimeHost.openBotSession(targetBot.id)
+            } else {
+                val adhocFile = findAdhocSessionByIdPrefix(controller.paths.sessionsDir, prefix)
+                    ?: throw IllegalArgumentException("Session or bot not found: $prefix")
+                controller.runtimeHost.openAdhocDirectorySession(workDir, sessionFile = adhocFile)
+            }
+        }
+        options.continueLast && botId == null -> {
+            val latest = findMostRecentAdhocSession(controller.paths.sessionsDir, workDir)
+            controller.runtimeHost.openAdhocDirectorySession(workDir, sessionFile = latest)
         }
         botId != null -> controller.runtimeHost.openBotSession(botId)
         else -> controller.runtimeHost.openAdhocDirectorySession(workDir)
+    }
+
+    internal fun findMostRecentAdhocSession(sessionsDir: File, workDir: File): File? {
+        if (!sessionsDir.isDirectory) return null
+        val targetCanonical = runCatching { workDir.canonicalPath }.getOrDefault(workDir.absolutePath)
+        return scanSessionHeaders(sessionsDir)
+            .filter { entry ->
+                val cwd = entry.cwd?.let { runCatching { File(it).canonicalPath }.getOrDefault(it) }
+                cwd == targetCanonical
+            }
+            .maxByOrNull { it.sortKey }
+            ?.file
+    }
+
+    internal fun findAdhocSessionByIdPrefix(sessionsDir: File, prefix: String): File? {
+        if (!sessionsDir.isDirectory || prefix.isBlank()) return null
+        return scanSessionHeaders(sessionsDir)
+            .firstOrNull { it.id.startsWith(prefix, ignoreCase = true) }
+            ?.file
+    }
+
+    private data class SessionHeaderEntry(
+        val id: String,
+        val cwd: String?,
+        val sortKey: Long,
+        val file: File,
+    )
+
+    private fun scanSessionHeaders(sessionsDir: File): List<SessionHeaderEntry> {
+        val results = ArrayList<SessionHeaderEntry>()
+        sessionsDir.walkTopDown()
+            .maxDepth(4)
+            .filter { it.isFile && it.extension.equals("jsonl", ignoreCase = true) }
+            .forEach { file ->
+                val firstLine = runCatching {
+                    BufferedReader(FileReader(file, Charsets.UTF_8)).use { it.readLine() }
+                }.getOrNull() ?: return@forEach
+                val obj = runCatching { headerJson.parseToJsonElement(firstLine).jsonObject }.getOrNull()
+                    ?: return@forEach
+                val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
+                if (type != "session") return@forEach
+                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@forEach
+                val cwd = (obj["cwd"] as? JsonPrimitive)?.contentOrNull
+                val tsRaw = (obj["timestamp"] as? JsonPrimitive)?.contentOrNull
+                val ts = tsRaw?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+                    ?: file.lastModified()
+                results.add(SessionHeaderEntry(id = id, cwd = cwd, sortKey = maxOf(ts, file.lastModified()), file = file))
+            }
+        return results
     }
 
     internal suspend fun applyModelOverride(
@@ -349,6 +495,43 @@ object HeadlessRunner {
         )
     }
 
+    private fun emitLocalQuestion(out: PrintStream, err: PrintStream, isJson: Boolean, q: PendingQuestion) {
+        if (isJson) {
+            emitJson(
+                out,
+                buildJsonObject {
+                    put("type", "question_requested")
+                    put("scope", "bot")
+                    put("requestId", q.requestId)
+                    put("sessionId", q.sessionId)
+                    put("questions", buildJsonArray {
+                        q.questions.forEach { item ->
+                            add(
+                                buildJsonObject {
+                                    put("id", item.id)
+                                    item.header?.let { put("header", it) }
+                                    put("question", item.question)
+                                    put("multiSelect", item.multiSelect)
+                                    put("options", buildJsonArray {
+                                        item.options.forEach { opt ->
+                                            add(buildJsonObject {
+                                                put("label", opt.label)
+                                                opt.description?.let { put("description", it) }
+                                            })
+                                        }
+                                    })
+                                },
+                            )
+                        }
+                    })
+                },
+            )
+        } else {
+            err.println("[question] Pending confirmation: requestId=${q.requestId}")
+            q.questions.forEach { err.println("  - ${it.id}: ${it.question}") }
+        }
+    }
+
     private fun emitJson(out: PrintStream, obj: JsonObject) {
         synchronized(out) {
             out.println(obj.toString())
@@ -356,5 +539,5 @@ object HeadlessRunner {
         }
     }
 
-    private data class RunOutcome(val ok: Boolean, val error: String?)
+    private data class RunOutcome(val exitCode: Int, val error: String?)
 }

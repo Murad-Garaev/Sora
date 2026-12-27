@@ -1,5 +1,6 @@
 import { HostClient } from "../api/hostClient";
 import type {
+  DiscoverCustomModelsPayload,
   HostAgentDocDto,
   HostArchivedSessionDetailDto,
   HostArchivedSessionSummaryDto,
@@ -50,6 +51,7 @@ import type {
   HostWorkspaceFileListResponse,
   HostWorkspaceFileReadResponse,
   QuestionAnswerInput,
+  SaveCustomProviderPayload,
 } from "../api/types";
 import { createMockDataBundle, MOCK_PHONE_DEVICE_ID, MOCK_SELF_DEVICE_ID, type MockDataBundle } from "./mockFixtures";
 
@@ -635,26 +637,71 @@ export class MockHostClient extends HostClient {
     return okHealth();
   }
 
+  private customProviders: HostCustomProviderDto[] = [];
+
   override async listCustomProviders(): Promise<HostCustomProviderDto[]> {
-    return [];
+    return clone(this.customProviders);
   }
 
-  override async saveCustomProvider(body: {
-    id?: string;
-    name: string;
-    api: string;
-    baseUrl: string;
-    apiKey: string;
-    models: HostCustomModelDto[];
-  }): Promise<HostCustomProviderDto> {
-    return {
+  override async saveCustomProvider(body: SaveCustomProviderPayload): Promise<HostCustomProviderDto> {
+    const existing = body.id ? this.customProviders.find((p) => p.id === body.id) : undefined;
+    const nextKeyPresent = body.clearApiKey
+      ? false
+      : Boolean(body.apiKey.trim()) || Boolean(existing?.hasApiKey);
+    const saved: HostCustomProviderDto = {
       id: body.id || `custom-${++this.nextId}`,
       name: body.name,
       api: body.api,
       baseUrl: body.baseUrl,
-      keyHint: body.apiKey ? "sk-•••" : null,
-      models: body.models,
+      keyHint: body.clearApiKey
+        ? null
+        : body.apiKey.trim()
+          ? `${body.apiKey.trim().slice(0, 3)}•••`
+          : (existing?.keyHint ?? null),
+      hasApiKey: nextKeyPresent,
+      headers: body.headers ?? {},
+      authHeader: body.authHeader ?? false,
+      compat: body.compat ?? null,
+      models: clone(body.models),
     };
+    const idx = this.customProviders.findIndex((p) => p.id === saved.id);
+    if (idx >= 0) {
+      this.customProviders[idx] = saved;
+    } else {
+      this.customProviders.push(saved);
+    }
+    return clone(saved);
+  }
+
+  override async deleteCustomProvider(id: string): Promise<HostHealthDto> {
+    this.customProviders = this.customProviders.filter((p) => p.id !== id);
+    return okHealth();
+  }
+
+  override async discoverCustomModels(
+    _body: DiscoverCustomModelsPayload,
+  ): Promise<{ models: string[]; detailedModels: HostCustomModelDto[] }> {
+    const detailedModels: HostCustomModelDto[] = [
+      {
+        id: "mock-vision-1",
+        name: "Mock Vision 1",
+        contextWindow: 128000,
+        maxTokens: 16384,
+        supportsImages: true,
+        reasoning: false,
+        thinkingLevels: [],
+      },
+      {
+        id: "mock-reasoner-r1",
+        name: "Mock Reasoner R1",
+        contextWindow: 64000,
+        maxTokens: 8192,
+        supportsImages: false,
+        reasoning: true,
+        thinkingLevels: ["OFF", "LOW", "MEDIUM", "HIGH"],
+      },
+    ];
+    return { models: detailedModels.map((m) => m.id), detailedModels };
   }
 
   override async listWebSearchProviders(): Promise<HostWebSearchProviderDto[]> {
