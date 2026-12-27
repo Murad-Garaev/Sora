@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconKey } from "@tabler/icons-react";
 import { normalizeThinkingLevel } from "../../api/mappers";
-import { useAutoSave } from "../../hooks/useAutoSave";
-import { AutoSaveBadge } from "../shared/AutoSaveBadge";
 import type {
   HostCustomProviderDto,
   HostOAuthStatusDto,
@@ -13,8 +11,10 @@ import { useI18n } from "../../i18n";
 import { openExternalUrl } from "../../platform/bridge";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useSettingsStore } from "../../stores/settingsStore";
-import { Button, Card, ConfirmDialog, Dialog, Input, Select, StatusDot } from "../../ui";
+import { Badge, Button, Card, ConfirmDialog, Dialog, Input, Select, StatusDot } from "../../ui";
 import { BrandIcon, ProviderIcon } from "../shared/BrandAssets";
+import { CustomProviderModal } from "./CustomProviderModal";
+import { protocolShortLabel } from "./customProviderUtils";
 
 export function ProvidersSettings() {
   const { t } = useI18n();
@@ -38,11 +38,6 @@ export function ProvidersSettings() {
   const [oauthInput, setOauthInput] = useState("");
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [editingCustom, setEditingCustom] = useState<HostCustomProviderDto | null>(null);
-  const [customName, setCustomName] = useState("");
-  const [customProtocol, setCustomProtocol] = useState("openai-completions");
-  const [customUrl, setCustomUrl] = useState("");
-  const [customKey, setCustomKey] = useState("");
-  const [customModelsText, setCustomModelsText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchProviders, setSearchProviders] = useState<HostWebSearchProviderDto[]>([]);
@@ -91,10 +86,12 @@ export function ProvidersSettings() {
 
   const filteredProviders = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const sorted = providers.toSorted((a, b) => {
-      if (a.configured !== b.configured) return a.configured ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
+    const sorted = providers
+      .filter((p) => !p.isCustom)
+      .toSorted((a, b) => {
+        if (a.configured !== b.configured) return a.configured ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
     if (!q) return sorted;
     return sorted.filter(
       (p) => p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q),
@@ -131,78 +128,9 @@ export function ProvidersSettings() {
 
   const openCustomEditor = (existing?: HostCustomProviderDto) => {
     setEditingCustom(existing ?? null);
-    setCustomName(existing?.name ?? "");
-    setCustomProtocol(existing?.api ?? "openai-completions");
-    setCustomUrl(existing?.baseUrl ?? "");
-    setCustomKey("");
-    setCustomModelsText(existing?.models.map((m) => m.id).join(", ") ?? "");
     setError(null);
     setCustomModalOpen(true);
   };
-
-  const buildCustomModels = (text: string, prevModels: HostCustomProviderDto["models"] = []) => {
-    const prevModelsById = new Map(prevModels.map((m) => [m.id, m]));
-    return text
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((id) => {
-        const prev = prevModelsById.get(id);
-        return prev
-          ? { ...prev, id }
-          : {
-              id,
-              name: id,
-              supportsImages: false,
-              reasoning: false,
-              thinkingLevels: ["OFF"],
-            };
-      });
-  };
-
-  const parsedCustomModels = useMemo(
-    () => buildCustomModels(customModelsText, editingCustom?.models),
-    [customModelsText, editingCustom?.models],
-  );
-  const customValid =
-    Boolean(customName.trim()) &&
-    (customUrl.trim().startsWith("http://") || customUrl.trim().startsWith("https://")) &&
-    parsedCustomModels.length > 0;
-  const customDraftKey = `${customName.trim()}\u0000${customProtocol}\u0000${customUrl.trim()}\u0000${parsedCustomModels.map((m) => m.id).join(",")}`;
-  const customBaselineKey = editingCustom
-    ? `${editingCustom.name.trim()}\u0000${editingCustom.api}\u0000${editingCustom.baseUrl.trim()}\u0000${editingCustom.models.map((m) => m.id).join(",")}`
-    : "";
-
-  const customAutoSave = useAutoSave({
-    value: {
-      name: customName.trim(),
-      api: customProtocol,
-      baseUrl: customUrl.trim(),
-      models: parsedCustomModels,
-    },
-    serializedKey: customDraftKey,
-    baselineKey: customBaselineKey,
-    resetKey: editingCustom?.id ?? "new",
-    enabled: Boolean(client && customModalOpen && editingCustom && customValid),
-    debounceMs: 500,
-    onSave: async (draft) => {
-      if (!client || !editingCustom) return;
-      const target = editingCustom;
-      await saveCustomProvider(client, {
-        id: target.id,
-        name: draft.name,
-        api: draft.api,
-        baseUrl: draft.baseUrl,
-        apiKey: "",
-        models: draft.models,
-      });
-      setEditingCustom((prev) =>
-        prev && prev.id === target.id
-          ? { ...prev, name: draft.name, api: draft.api, baseUrl: draft.baseUrl, models: draft.models }
-          : prev,
-      );
-    },
-  });
 
   return (
     <div className="space-y-5">
@@ -252,11 +180,20 @@ export function ProvidersSettings() {
                 style={{ background: "var(--pi-paper)", border: "0.5px solid var(--pi-hairline)" }}
               >
                 <div className="min-w-0">
-                  <div className="truncate text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
-                    {cp.name}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-[13.5px] font-medium" style={{ color: "var(--pi-ink)" }}>
+                      {cp.name}
+                    </span>
+                    <Badge>{protocolShortLabel(cp.api)}</Badge>
+                    <Badge>{t("providers.customModelCount", { count: cp.models.length })}</Badge>
                   </div>
-                  <div className="truncate text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
-                    {cp.baseUrl}
+                  <div className="mt-0.5 flex items-center gap-2 text-[11.5px]" style={{ color: "var(--pi-ink-tertiary)" }}>
+                    <span className="truncate">{cp.baseUrl}</span>
+                    {cp.keyHint && (
+                      <span className="shrink-0" style={{ fontFamily: "var(--pi-font-mono)" }}>
+                        {cp.keyHint}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -561,191 +498,13 @@ export function ProvidersSettings() {
         )}
       </Dialog>
 
-      <Dialog
+      <CustomProviderModal
         open={customModalOpen}
-        onOpenChange={(open) => {
-          if (!open && editingCustom) {
-            void customAutoSave.flush();
-          }
-          setCustomModalOpen(open);
-        }}
-        title={editingCustom ? t("common.edit") : t("providers.addCustom")}
-      >
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-              {t("providers.customName")}
-            </label>
-            <Input
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-              onBlur={() => {
-                if (editingCustom) void customAutoSave.flush();
-              }}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-              {t("providers.customProtocol")}
-            </label>
-            <Select
-              value={customProtocol}
-              onValueChange={setCustomProtocol}
-              options={[
-                { value: "openai-completions", label: "OpenAI Compatible" },
-                { value: "openai-responses", label: "OpenAI Responses" },
-                { value: "anthropic-messages", label: "Anthropic Messages" },
-              ]}
-              className="w-full"
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-              {t("providers.customBaseUrl")}
-            </label>
-            <Input
-              value={customUrl}
-              onChange={(e) => setCustomUrl(e.target.value)}
-              onBlur={() => {
-                if (editingCustom) void customAutoSave.flush();
-              }}
-              placeholder="https://api.openai.com/v1"
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-              {t("providers.apiKey")}
-            </label>
-            <div className="flex items-center gap-2">
-              <Input
-                type="password"
-                value={customKey}
-                onChange={(e) => setCustomKey(e.target.value)}
-                placeholder={editingCustom?.keyHint || t("providers.keyPlaceholder")}
-                className="flex-1"
-              />
-              {editingCustom && customKey.trim() && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy || !customValid}
-                  onClick={() => {
-                    if (!client || !editingCustom || !customValid) return;
-                    setBusy(true);
-                    setError(null);
-                    void saveCustomProvider(client, {
-                      id: editingCustom.id,
-                      name: customName.trim(),
-                      api: customProtocol,
-                      baseUrl: customUrl.trim(),
-                      apiKey: customKey.trim(),
-                      models: parsedCustomModels,
-                    })
-                      .then(() => {
-                        setCustomKey("");
-                      })
-                      .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
-                      .finally(() => setBusy(false));
-                  }}
-                >
-                  {t("providers.saveKey")}
-                </Button>
-              )}
-            </div>
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label className="block text-[12px] font-medium" style={{ color: "var(--pi-ink-secondary)" }}>
-                {t("providers.customModels")}
-              </label>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy || !customUrl.trim()}
-                onClick={() => {
-                  if (!client || !customUrl.trim()) return;
-                  setBusy(true);
-                  void client
-                    .discoverCustomModels({
-                      baseUrl: customUrl.trim(),
-                      apiKey: customKey.trim(),
-                      api: customProtocol,
-                    })
-                    .then((res) => setCustomModelsText(res.models.join(", ")))
-                    .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
-                    .finally(() => setBusy(false));
-                }}
-              >
-                {t("providers.discover")}
-              </Button>
-            </div>
-            <Input
-              value={customModelsText}
-              onChange={(e) => setCustomModelsText(e.target.value)}
-              onBlur={() => {
-                if (editingCustom) void customAutoSave.flush();
-              }}
-              placeholder="gpt-4o, deepseek-chat"
-            />
-          </div>
-          {error && (
-            <div className="text-[12.5px]" style={{ color: "var(--pi-danger)" }}>
-              {error}
-            </div>
-          )}
-          <div className="flex items-center justify-between gap-2 pt-2">
-            <div>
-              {editingCustom && (
-                <AutoSaveBadge
-                  status={customAutoSave.status}
-                  error={customAutoSave.error}
-                  onRetry={() => void customAutoSave.saveNow()}
-                />
-              )}
-            </div>
-            <div className="flex justify-end gap-2">
-              {editingCustom ? (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    void customAutoSave.flush();
-                    setCustomModalOpen(false);
-                  }}
-                >
-                  {t("common.done")}
-                </Button>
-              ) : (
-                <>
-                  <Button variant="ghost" onClick={() => setCustomModalOpen(false)}>
-                    {t("common.cancel")}
-                  </Button>
-                  <Button
-                    variant="primary"
-                    disabled={busy}
-                    onClick={() => {
-                      if (!client) return;
-                      setBusy(true);
-                      setError(null);
-                      void saveCustomProvider(client, {
-                        name: customName.trim(),
-                        api: customProtocol,
-                        baseUrl: customUrl.trim(),
-                        apiKey: customKey.trim(),
-                        models: parsedCustomModels,
-                      })
-                        .then(() => setCustomModalOpen(false))
-                        .catch((err) => setError(err instanceof Error ? err.message : "Failed"))
-                        .finally(() => setBusy(false));
-                    }}
-                  >
-                    {t("common.save")}
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      </Dialog>
+        editingCustom={editingCustom}
+        client={client}
+        onOpenChange={setCustomModalOpen}
+        onSaveProvider={saveCustomProvider}
+      />
 
       <Dialog
         open={Boolean(editingSearch)}

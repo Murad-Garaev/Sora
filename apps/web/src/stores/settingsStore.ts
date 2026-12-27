@@ -1,12 +1,12 @@
 import { create } from "zustand";
 import type { HostClient } from "../api/hostClient";
 import type {
-  HostCustomModelDto,
   HostCustomProviderDto,
   HostProviderDto,
   HostRelayDeviceDto,
   HostRelayStatusDto,
   HostSettingsDto,
+  SaveCustomProviderPayload,
 } from "../api/types";
 import { resolveLocale, type AppLanguagePreference, type ResolvedLocale } from "../i18n";
 import {
@@ -81,17 +81,7 @@ export interface SettingsStoreState {
 
   saveProviderKey: (client: HostClient, providerId: string, apiKey: string) => Promise<void>;
   clearProviderKey: (client: HostClient, providerId: string) => Promise<void>;
-  saveCustomProvider: (
-    client: HostClient,
-    body: {
-      id?: string;
-      name: string;
-      api: string;
-      baseUrl: string;
-      apiKey: string;
-      models: HostCustomModelDto[];
-    },
-  ) => Promise<void>;
+  saveCustomProvider: (client: HostClient, body: SaveCustomProviderPayload) => Promise<void>;
   deleteCustomProvider: (client: HostClient, id: string) => Promise<void>;
   logoutOAuth: (client: HostClient, providerId: string) => Promise<void>;
 

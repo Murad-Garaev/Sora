@@ -119,7 +119,7 @@ The work can span several machines, while you stay in a single conversation.
 - **Official plugins**: Built-in integrations for Amap, Feishu, China Railway 12306, DiDi, hotel booking, email, WeCom, and Xiaomi Cloud.
 - **Skills**: Package a reusable prompt, toolset, and workflow into a skill any Bot can invoke.
 - **MCP**: Connect your own MCP servers with Streamable HTTP and OAuth support.
-- **Flexible model backends**: 42 built-in providers, plus any OpenAI-compatible local endpoint (Ollama, LM Studio, vLLM, etc.).
+- **Flexible model backends**: 43 built-in providers, plus any OpenAI-compatible local endpoint (Ollama, LM Studio, vLLM, etc.).
 
 ---
 
@@ -331,7 +331,7 @@ pnpm install
 - **Official plugins**: Nine packages in total, covering Amap, Feishu, 12306, DiDi, hotels, email, WeCom, Xiaomi Cloud, and a sample demo.
 - **Skills**: Reusable bundles of prompts, tools, and steps that work across any Bot.
 - **MCP**: Connect your own tool servers with per-Bot authorization.
-- **Model providers**: 42 built-in providers plus local OpenAI-compatible servers.
+- **Model providers**: 43 built-in providers plus local OpenAI-compatible servers.
 
 To build your own plugin, check out the [plugin development docs](https://sadami3066.github.io/Sora/plugins/overview).
 
@@ -361,7 +361,7 @@ No. A single device gives you the full feature set. You only need Relay when con
 No—they stay on your device. Only the context sent to your chosen model provider leaves the machine.
 
 **Which models are supported?**
-42 built-in providers plus any OpenAI-compatible local model. Each Bot can use its own default model and reasoning effort.
+43 built-in providers plus any OpenAI-compatible local model. Each Bot can use its own default model and reasoning effort.
 
 **Does Android require root?**
 No. App automation, calendar management, file handling, miniapps, and voice all work without root. Wireless ADB and Root tiers are optional if you want deeper system access.

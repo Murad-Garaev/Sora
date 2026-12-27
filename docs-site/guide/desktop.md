@@ -92,25 +92,37 @@ This makes the browser useful for scenarios like filling a repeatable form, chec
 
 ## CLI
 
-The same host daemon ships a command line:
+The same host binary ships an **agent-first, programmatic CLI** (`sora`). Commands automatically attach to a running `sora serve` / desktop daemon via `~/.sora/cache/serve.lock` (so Relay, remote Bots, Groups, and Super stay online without split-brain), and fall back to an ephemeral in-process loopback server when no daemon is running (`--daemon auto|attach|standalone`).
 
 | Command | Purpose |
 | --- | --- |
 | `sora init` | Initialize `~/.sora`, choose a default provider and model, store a key, optionally pair a Relay. |
-| `sora serve` | Run the background host daemon (Relay, timers, memory sync, loopback control API). |
-| `sora web` | Open the web workbench backed by the local daemon. |
-| `sora status` | Show daemon status or a local configuration summary. |
-| `sora doctor [--json]` | Run environment, credentials, memory, bot, Relay, and MCP diagnostics. |
-| `sora bot add / list / rm / config` | Manage bots. |
-| `sora provider list / set-key / rm-key / default` | Inspect providers, store keys, set defaults. |
-| `sora session list / rename / delete / export` | Manage conversations. |
-| `sora relay pair / login / status / logout` | Pair and manage Relay accounts. |
-| `sora relay devices list / rename / revoke` | Manage paired devices. |
-| `sora mcp list / add / rm / test` | Manage MCP connectors. |
-| `sora memory status / sync` | Inspect and synchronize Memory v3. |
-| `sora service install / start / stop / status / logs` | Install the daemon as a background service. |
+| `sora serve` / `sora web` | Run the background host daemon or open the web workbench backed by it. |
+| `sora daemon status / reload / stop` | Inspect, reload, or stop the active daemon. |
+| `sora status` / `sora doctor [--json] [--export]` | Inspect daemon status or run diagnostics (JSON or redacted Markdown). |
+| `sora bot list / show / add / update / rm / config` | Manage local and remote Bots. |
+| `sora bot policy / instructions / models / set-model` | Inspect or update Bot policies, `AGENTS.md`, and models. |
+| `sora bot send / steer / followup / abort / retry / compact / reset / rewind` | Drive single-session Bot turns (local or remote), queue follow-ups, rewind, or reset. |
+| `sora bot history / archives / archive-read / export / goal / jobs` | Read history/archives, export JSONL, control goals and background jobs. |
+| `sora group list / show / create / update / delete / invite / kick / messages / send / stop / retry` | Create and drive cross-device Groups with `@mention` routing and attachments. |
+| `sora super status / host / models / set-model / team / send / abort / compact / reset / inspect / stop-bot / settings / instructions / card` | Control the Super coordinator, host failover, team, and dispatched Bots. |
+| `sora term list / open / send / read / close` & `sora exec` | Manage local/remote PTY terminals or run one-shot commands with exit codes. |
+| `sora fs roots / ls / read / download / upload / mkdir / mv / rm / search / git-status / git-diff` | Operate on local/remote Bot workspaces or device filesystem roots. |
+| `sora artifact fetch` | Download presented artifacts from Bot sessions or Groups. |
+| `sora question list / answer / dismiss` | List and resolve pending `ask_user_question` confirmations across Bot, Super, and Group scopes. |
+| `sora provider list / set-key / rm-key / default` | Manage built-in providers, API keys, and global defaults. |
+| `sora provider custom list / add / update / rm / discover` & `web-search` | Manage full custom third-party providers (headers, compat, models) and web search keys. |
+| `sora config list / get / set` | Read or update host settings (including `servePort`, defaults, and behavior). |
+| `sora relay pair / login / status / allow-remote / logout` & `devices list / rename / revoke` | Pair and manage Relay accounts and paired devices. |
+| `sora mcp list / add / toggle / import / rm / test` | Manage stdio and HTTP MCP connectors. |
+| `sora skill list / show / install / toggle / rm` & `sora market list / install` | Manage skills and install catalog entries. |
+| `sora timer list / add / toggle / run-now / rm` & `sora inbox list / mark / clear / rm` | Manage federated timers and review inbox items. |
+| `sora memory status / snapshot / blocks / entities / events / event-add / event-rm / consolidate / sync / export` | Inspect, update, consolidate, export, and synchronize Memory. |
+| `sora service install / start / stop / status / logs` | Install the daemon as an OS background service. |
 
-Global options include `--home` (data directory), `--model provider/model`, `--thinking off|low|medium|high|xhigh|max`, `--bot`, `-p/--print` for one-shot prompts, `-c` to continue the latest session, and `--super` to target the Sora coordinator thread.
+Programmatic options include `--json` (clean stdout JSON/JSONL with stray logs redirected to stderr), `--mode text|json|rpc` (`--mode rpc` exposes JSON-RPC 2.0 over stdio backed by the daemon + SSE events), `--daemon auto|attach|standalone`, `--relay-wait <sec>`, `--bot`, `--group`, `--mention`, `--super`, `--attach <file>`, `--image <file>`, `@file` tokens, `--steer`, `--followup`, `--async`, `--timeout <sec>`, `--on-question fail|dismiss|wait`, `-p/--print`, `-c/--continue`, `-r/--resume`, `--model provider/model`, and `--thinking off|low|medium|high|xhigh|max`.
+
+Exit codes: `0` success, `1` runtime/remote error, `2` usage/validation error, `3` daemon unavailable/busy/conflict, `4` timeout, `5` pending question requires input (`--on-question fail`).
 
 ## Pairing with a Relay
 

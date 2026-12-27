@@ -88,13 +88,13 @@ For at least three years from the date this APK was first distributed, any third
 
 ## 2. Code Libraries Compiled into the APK
 
-### 2.1 sora-sdk SDK 0.7.2 (Sora-KotlinSDK)
+### 2.1 sora-sdk SDK 0.8.0 (Sora-KotlinSDK)
 
-- Artifacts: `io.github.sadami3066.sora.sdk:pi-coding-agent-android:0.7.2`, `pi-ai-android`, `pi-agent-android`, `pi-mcp-android` (published to Sora-Maven)
+- Artifacts: `io.github.sadami3066.sora.sdk:pi-coding-agent-android:0.8.0`, `pi-ai-android`, `pi-agent-android`, `pi-mcp-android` (published to Sora-Maven)
 - Copyright lines: `Copyright (c) 2026 pi2kotlin contributors`, `Copyright (c) 2025 Mario Zechner and pi contributors`
 - License: MIT
-- Source: <https://github.com/Sadami3066/Sora-KotlinSDK> tag `v0.7.2` (`LICENSE`)
-- Declared in this repository: `gradle/libs.versions.toml` (`pi = "0.7.2"`; dependency coordinates in `[libraries]` in the same file)
+- Source: <https://github.com/Sadami3066/Sora-KotlinSDK> tag `v0.8.0` (`LICENSE`)
+- Declared in this repository: `gradle/libs.versions.toml` (`pi = "0.8.0"`; dependency coordinates in `[libraries]` in the same file)
 - Full license text: `licenses/pi2kotlin-MIT.txt`
 - Note: the upstream AAR/POM carries no LICENSE/NOTICE metadata; this entry provides the copyright and license notices required when distributing the binary.
 
@@ -305,3 +305,4 @@ Note: `licenses/PRoot-GPL-2.0.txt` is the upstream PRoot COPYING (the full GPL-2
 - 2026-11-09: Upgraded sora-sdk SDK to 0.6.2 (JitPack coordinate `com.github.Sadami3066.Sora-KotlinSDK`), updating artifacts, source commits, and version declarations.
 - 2026-11-11: Upgraded sora-sdk SDK to 0.6.3 (tag `v0.6.3`, commit `df388d6d737ee079303e4e4acb5776d9ee62746f`), updating artifact coordinates and version declarations.
 - 2026-12-16: Upgraded sora-sdk SDK to 0.7.2 (tag `v0.7.2`, commit `cb088b8a5ee1cb25f173a71539e4ece5bcaa8395`) and added RE2/J 1.9 (`com.google.re2j:re2j:1.9`).
+- 2026-12-24: Upgraded sora-sdk SDK to 0.8.0 (tag `v0.8.0`, commit `563d29e39fd2444a3b460c43cf71510b5eb9d080`, synced to `pi-mono v1.11.0` P0+P1).

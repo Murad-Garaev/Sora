@@ -303,7 +303,7 @@ class LocalControlServer(
                         installProviderExtensionRoutes(controller, activeScope)
                         installSkillMcpTimerRoutes(controller, activeScope)
                         installMarketRoutes(controller)
-                        installSuperMemoryAndSettingsRoutes(controller, activeScope)
+                        installSuperMemoryAndSettingsRoutes(controller, activeScope, sseHub)
                     }
 
                     installWebStaticRoutes()

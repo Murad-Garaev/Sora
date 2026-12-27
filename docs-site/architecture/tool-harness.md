@@ -137,7 +137,7 @@ Important boundaries:
 
 Models are resolved through `ProviderCatalog` / `ProviderDirectory` in `core/runtime`:
 
-- **42 built-in providers** come from the Kotlin SDK's model catalog (API key or OAuth), plus arbitrary OpenAI-compatible endpoints configured by the user.
+- **43 built-in providers** come from the Kotlin SDK's model catalog (API key or OAuth), plus arbitrary OpenAI-compatible endpoints configured by the user.
 - `ModelConfig` carries `providerId`, `modelId`, and `thinkingLevel` (`off`, `low`, `medium`, `high`, `xhigh`, `max`). The catalog resolves a requested config to a valid provider/model and falls back safely when a model disappears.
 - Credentials are read through a `CredentialStore` backed by the platform secret store (Android AES/GCM with an Android Keystore key; Host encrypted vault). OAuth flows are persisted separately from API keys.
 - The same layer serves memory consolidation and title naming with their own model routing, so auxiliary calls never block the main turn.

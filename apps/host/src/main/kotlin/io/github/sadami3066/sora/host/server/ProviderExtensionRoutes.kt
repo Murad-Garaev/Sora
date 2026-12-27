@@ -2,8 +2,10 @@ package io.github.sadami3066.sora.host.server
 
 import io.github.sadami3066.sora.data.CustomProviderEntry
 import io.github.sadami3066.sora.data.CustomProviderModel
+import io.github.sadami3066.sora.data.CustomProviderModelCost
 import io.github.sadami3066.sora.data.CustomProviderProtocol
 import io.github.sadami3066.sora.data.CustomProviderStore
+import io.github.sadami3066.sora.data.ProviderModelDiscovery
 import io.github.sadami3066.sora.data.WebSearchSettingsStore
 import io.github.sadami3066.sora.host.core.SoraController
 import io.github.sadami3066.sora.runtime.ThinkingLevel
@@ -30,16 +32,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.longOrNull
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
+
+@Serializable
+data class CustomModelCostDto(
+    val input: Double = 0.0,
+    val output: Double = 0.0,
+    val cacheRead: Double = 0.0,
+    val cacheWrite: Double = 0.0,
+)
 
 @Serializable
 data class CustomModelDto(
@@ -50,6 +53,11 @@ data class CustomModelDto(
     val supportsImages: Boolean = false,
     val reasoning: Boolean = false,
     val thinkingLevels: List<String> = emptyList(),
+    val api: String? = null,
+    val baseUrl: String? = null,
+    val cost: CustomModelCostDto? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val compat: JsonObject? = null,
 )
 
 @Serializable
@@ -59,6 +67,10 @@ data class CustomProviderDto(
     val api: String,
     val baseUrl: String,
     val keyHint: String? = null,
+    val hasApiKey: Boolean = false,
+    val headers: Map<String, String> = emptyMap(),
+    val authHeader: Boolean = false,
+    val compat: JsonObject? = null,
     val models: List<CustomModelDto> = emptyList(),
 )
 
@@ -69,14 +81,21 @@ data class SaveCustomProviderRequest(
     val api: String = CustomProviderProtocol.OpenAiCompletions.value,
     val baseUrl: String,
     val apiKey: String = "",
+    val clearApiKey: Boolean = false,
+    val headers: Map<String, String> = emptyMap(),
+    val authHeader: Boolean = false,
+    val compat: JsonObject? = null,
     val models: List<CustomModelDto> = emptyList(),
 )
 
 @Serializable
 data class DiscoverModelsRequest(
-    val baseUrl: String,
+    val providerId: String? = null,
+    val baseUrl: String = "",
     val apiKey: String = "",
-    val api: String = CustomProviderProtocol.OpenAiCompletions.value,
+    val api: String? = null,
+    val headers: Map<String, String>? = null,
+    val authHeader: Boolean? = null,
 )
 
 @Serializable
@@ -320,9 +339,7 @@ private class ProviderOAuthSessionRegistry(
     }
 }
 
-private val discoverJson = Json { ignoreUnknownKeys = true }
 private val CUSTOM_PROVIDER_ID_REGEX = Regex("^[a-z0-9][a-z0-9._-]{0,63}$")
-private const val MAX_DISCOVER_RESPONSE_BYTES = 2 * 1024 * 1024
 
 private object SafeDiscoverDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
@@ -381,11 +398,18 @@ internal fun Route.installProviderExtensionRoutes(
             )
             return@post
         }
+        findDuplicateModelId(req.models)?.let { dupId ->
+            call.respond(
+                HttpStatusCode.BadRequest,
+                ApiErrorResponse("Duplicate model ID '$dupId'."),
+            )
+            return@post
+        }
         val entry = buildCustomProviderEntry(id = id, req = req, existingKey = null)
         if (entry == null) {
             call.respond(
                 HttpStatusCode.BadRequest,
-                ApiErrorResponse("Invalid custom provider: name, http(s) baseUrl, protocol, apiKey, and at least one model are required."),
+                ApiErrorResponse("Invalid custom provider: name, http(s) baseUrl, protocol, and at least one model are required."),
             )
             return@post
         }
@@ -402,6 +426,13 @@ internal fun Route.installProviderExtensionRoutes(
             return@put
         }
         val req = call.receive<SaveCustomProviderRequest>()
+        findDuplicateModelId(req.models)?.let { dupId ->
+            call.respond(
+                HttpStatusCode.BadRequest,
+                ApiErrorResponse("Duplicate model ID '$dupId'."),
+            )
+            return@put
+        }
         val entry = buildCustomProviderEntry(id = id, req = req, existingKey = existing.apiKey)
         if (entry == null) {
             call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Invalid custom provider configuration."))
@@ -425,104 +456,60 @@ internal fun Route.installProviderExtensionRoutes(
 
     post("/v1/providers/custom/discover") {
         val req = call.receive<DiscoverModelsRequest>()
-        val base = req.baseUrl.trim().trimEnd('/')
-        val modelsUrl = if (base.endsWith("/models")) base else "$base/models"
-        val parsedUrl = modelsUrl.toHttpUrlOrNull()
-        if (parsedUrl == null ||
-            (parsedUrl.scheme != "http" && parsedUrl.scheme != "https") ||
-            parsedUrl.username.isNotEmpty() ||
-            parsedUrl.password.isNotEmpty()
-        ) {
-            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Invalid http(s) base URL"))
+        val existing = req.providerId?.trim()?.takeIf { it.isNotEmpty() }?.let { pid ->
+            controller.customProviderStore.entries.value.firstOrNull { it.id == pid }
+        }
+        val effectiveBaseUrl = req.baseUrl.trim().ifEmpty { existing?.baseUrl.orEmpty() }
+        if (effectiveBaseUrl.isEmpty()) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("Base URL is required"))
             return@post
         }
-        val res = withContext(Dispatchers.IO) {
-            runCatching {
-                val builder = Request.Builder().url(parsedUrl).get()
-                val key = req.apiKey.trim()
-                if (key.isNotEmpty()) {
-                    if (req.api == CustomProviderProtocol.AnthropicMessages.value) {
-                        builder.header("x-api-key", key)
-                        builder.header("anthropic-version", "2023-06-01")
-                    } else {
-                        builder.header("Authorization", "Bearer $key")
-                    }
+        val effectiveApi = req.api?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existing?.api
+            ?: CustomProviderProtocol.OpenAiCompletions.value
+        val effectiveKey = req.apiKey.trim().ifEmpty { existing?.apiKey.orEmpty() }
+        val effectiveHeaders = req.headers ?: existing?.headers.orEmpty()
+        val effectiveAuthHeader = req.authHeader ?: existing?.authHeader ?: false
+        val res = ProviderModelDiscovery.fetch(
+            baseUrl = effectiveBaseUrl,
+            apiKey = effectiveKey,
+            protocol = effectiveApi,
+            headers = effectiveHeaders,
+            authHeader = effectiveAuthHeader,
+            httpClient = discoverClient,
+        )
+        res.fold(
+            onSuccess = { discovered ->
+                val detailed = discovered.map { m ->
+                    val isReasoning = m.reasoning == true
+                    CustomModelDto(
+                        id = m.id,
+                        name = m.name?.takeIf { it.isNotBlank() } ?: m.id,
+                        contextWindow = m.contextWindow,
+                        maxTokens = m.maxTokens,
+                        supportsImages = m.supportsImages == true,
+                        reasoning = isReasoning,
+                        thinkingLevels = if (isReasoning) listOf("OFF", "LOW", "MEDIUM", "HIGH") else emptyList(),
+                        cost = m.cost?.let {
+                            CustomModelCostDto(
+                                input = it.input,
+                                output = it.output,
+                                cacheRead = it.cacheRead,
+                                cacheWrite = it.cacheWrite,
+                            )
+                        },
+                    )
                 }
-                discoverClient.newCall(builder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("HTTP ${resp.code} from ${parsedUrl.host}")
-                    }
-                    val source = resp.body.source()
-                    val capped = okio.Buffer()
-                    var total = 0L
-                    while (true) {
-                        val read = source.read(capped, 8192L)
-                        if (read < 0L) break
-                        total += read
-                        if (total > MAX_DISCOVER_RESPONSE_BYTES) {
-                            throw IllegalStateException("Models response exceeded 2 MB limit")
-                        }
-                    }
-                    val raw = capped.readUtf8()
-                    val parsed = discoverJson.parseToJsonElement(raw)
-                    val arr = when (parsed) {
-                        is JsonObject -> (parsed["data"] as? JsonArray) ?: (parsed["models"] as? JsonArray)
-                        is JsonArray -> parsed
-                        else -> null
-                    } ?: JsonArray(emptyList())
-                    val detailed = arr.mapNotNull { el ->
-                        when (el) {
-                            is JsonPrimitive -> el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { id ->
-                                CustomModelDto(id = id, name = id)
-                            }
-                            is JsonObject -> {
-                                val id = (el["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                                    ?: return@mapNotNull null
-                                val displayName = (el["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                                    ?: (el["display_name"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                                    ?: id
-                                val ctx = (el["context_length"] as? JsonPrimitive)?.longOrNull
-                                    ?: (el["context_window"] as? JsonPrimitive)?.longOrNull
-                                    ?: (el["input_token_limit"] as? JsonPrimitive)?.longOrNull
-                                val maxTok = (el["max_output_tokens"] as? JsonPrimitive)?.longOrNull
-                                    ?: (el["max_tokens"] as? JsonPrimitive)?.longOrNull
-                                    ?: (el["output_token_limit"] as? JsonPrimitive)?.longOrNull
-                                val arch = el["architecture"] as? JsonObject
-                                val inputModalities = (arch?.get("input_modalities") as? JsonArray)
-                                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.lowercase() }
-                                    .orEmpty()
-                                val supportsImg = (el["supports_images"] as? JsonPrimitive)?.booleanOrNull
-                                    ?: (el["vision"] as? JsonPrimitive)?.booleanOrNull
-                                    ?: ("image" in inputModalities)
-                                val reasoning = (el["reasoning"] as? JsonPrimitive)?.booleanOrNull
-                                    ?: id.contains("o1", ignoreCase = true)
-                                    || id.contains("o3", ignoreCase = true)
-                                    || id.contains("r1", ignoreCase = true)
-                                    || id.contains("thinking", ignoreCase = true)
-                                    || id.contains("reasoner", ignoreCase = true)
-                                CustomModelDto(
-                                    id = id,
-                                    name = displayName,
-                                    contextWindow = ctx,
-                                    maxTokens = maxTok,
-                                    supportsImages = supportsImg,
-                                    reasoning = reasoning,
-                                )
-                            }
-                            else -> null
-                        }
-                    }.distinctBy { it.id }.sortedBy { it.id }
+                call.respond(
                     DiscoverModelsResponse(
                         models = detailed.map { it.id },
                         detailedModels = detailed,
-                    )
-                }
-            }
-        }
-        res.fold(
-            onSuccess = { call.respond(it) },
+                    ),
+                )
+            },
             onFailure = { err ->
-                call.respond(HttpStatusCode.BadGateway, ApiErrorResponse(err.message ?: "Failed to discover models"))
+                val status = if (err is IllegalArgumentException) HttpStatusCode.BadRequest else HttpStatusCode.BadGateway
+                call.respond(status, ApiErrorResponse(err.message ?: "Failed to discover models"))
             },
         )
     }
@@ -613,7 +600,11 @@ private fun CustomProviderEntry.toDto(): CustomProviderDto = CustomProviderDto(
     name = name,
     api = api,
     baseUrl = baseUrl,
-    keyHint = maskApiKey(apiKey),
+    keyHint = maskApiKey(apiKey.takeIf { it.isNotBlank() }),
+    hasApiKey = apiKey.isNotBlank(),
+    headers = headers,
+    authHeader = authHeader,
+    compat = compat,
     models = models.map { m ->
         CustomModelDto(
             id = m.id,
@@ -623,6 +614,18 @@ private fun CustomProviderEntry.toDto(): CustomProviderDto = CustomProviderDto(
             supportsImages = m.supportsImages,
             reasoning = m.reasoning,
             thinkingLevels = m.thinkingLevels.map { it.name },
+            api = m.api,
+            baseUrl = m.baseUrl,
+            cost = m.cost?.takeIf { !it.isZero() }?.let {
+                CustomModelCostDto(
+                    input = it.input,
+                    output = it.output,
+                    cacheRead = it.cacheRead,
+                    cacheWrite = it.cacheWrite,
+                )
+            },
+            headers = m.headers,
+            compat = m.compat,
         )
     },
 )
@@ -635,14 +638,25 @@ private fun buildCustomProviderEntry(
     val cleanName = req.name.trim()
     val cleanApi = req.api.trim()
     val cleanUrl = req.baseUrl.trim()
-    val cleanKey = req.apiKey.trim().ifEmpty { existingKey.orEmpty().trim() }
+    val cleanKey = when {
+        req.clearApiKey -> ""
+        req.apiKey.trim().isNotEmpty() -> req.apiKey.trim()
+        else -> existingKey.orEmpty().trim()
+    }
     if (!CUSTOM_PROVIDER_ID_REGEX.matches(id)) return null
-    if (cleanName.isEmpty() || cleanKey.isEmpty() || CustomProviderProtocol.fromValue(cleanApi) == null) return null
+    if (cleanName.isEmpty() || !CustomProviderProtocol.isSupportedApi(cleanApi)) return null
     val parsedUrl = cleanUrl.toHttpUrlOrNull() ?: return null
     if (parsedUrl.scheme != "http" && parsedUrl.scheme != "https") return null
     val models = req.models.mapNotNull { m ->
         val mid = m.id.trim()
         if (mid.isEmpty()) return@mapNotNull null
+        val modelApi = m.api?.trim()?.takeIf { it.isNotEmpty() }
+        if (modelApi != null && !CustomProviderProtocol.isSupportedApi(modelApi)) return null
+        val modelBaseUrl = m.baseUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (modelBaseUrl != null) {
+            val parsedModelUrl = modelBaseUrl.toHttpUrlOrNull() ?: return null
+            if (parsedModelUrl.scheme != "http" && parsedModelUrl.scheme != "https") return null
+        }
         val levels = m.thinkingLevels.mapNotNull { raw ->
             ThinkingLevel.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
         }.toSet()
@@ -651,6 +665,15 @@ private fun buildCustomProviderEntry(
         } else {
             levels
         }
+        val cost = m.cost?.let { c ->
+            CustomProviderModelCost(
+                input = if (c.input.isFinite() && c.input > 0.0) c.input else 0.0,
+                output = if (c.output.isFinite() && c.output > 0.0) c.output else 0.0,
+                cacheRead = if (c.cacheRead.isFinite() && c.cacheRead > 0.0) c.cacheRead else 0.0,
+                cacheWrite = if (c.cacheWrite.isFinite() && c.cacheWrite > 0.0) c.cacheWrite else 0.0,
+            ).takeIf { !it.isZero() }
+        }
+        val modelHeaders = sanitizeRequestHeaders(m.headers)
         CustomProviderModel(
             id = mid,
             name = m.name.trim().ifBlank { mid },
@@ -659,6 +682,11 @@ private fun buildCustomProviderEntry(
             supportsImages = m.supportsImages,
             reasoning = m.reasoning && effectiveLevels.isNotEmpty(),
             thinkingLevels = if (m.reasoning) effectiveLevels else emptySet(),
+            api = modelApi,
+            baseUrl = modelBaseUrl,
+            cost = cost,
+            headers = modelHeaders,
+            compat = m.compat?.takeIf { it.isNotEmpty() },
         )
     }
     if (models.isEmpty()) return null
@@ -669,5 +697,28 @@ private fun buildCustomProviderEntry(
         baseUrl = cleanUrl,
         apiKey = cleanKey,
         models = models,
+        headers = sanitizeRequestHeaders(req.headers),
+        authHeader = req.authHeader,
+        compat = req.compat?.takeIf { it.isNotEmpty() },
     )
+}
+
+private fun findDuplicateModelId(models: List<CustomModelDto>): String? {
+    val seen = HashSet<String>()
+    for (m in models) {
+        val mid = m.id.trim()
+        if (mid.isNotEmpty() && !seen.add(mid)) return mid
+    }
+    return null
+}
+
+private fun sanitizeRequestHeaders(raw: Map<String, String>): Map<String, String> {
+    if (raw.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    raw.forEach { (k, v) ->
+        val ck = k.trim()
+        val cv = v.trim()
+        if (ck.isNotEmpty() && cv.isNotEmpty()) out[ck] = cv
+    }
+    return out
 }

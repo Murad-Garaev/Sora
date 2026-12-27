@@ -79,8 +79,14 @@ internal fun CustomProviderEditorRoute(
     CustomProviderEditorScreen(
         entry = entry,
         onBack = onBack,
-        onDiscoverModels = { baseUrl, apiKey, protocol ->
-            ProviderModelDiscovery.fetch(baseUrl, apiKey, protocol)
+        onDiscoverModels = { baseUrl, apiKey, api, headers, authHeader ->
+            ProviderModelDiscovery.fetch(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                protocol = api,
+                headers = headers,
+                authHeader = authHeader,
+            )
         },
         onAutoSave = { updated ->
             if (!closing) {

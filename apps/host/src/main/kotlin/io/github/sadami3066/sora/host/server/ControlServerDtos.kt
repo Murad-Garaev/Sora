@@ -1048,6 +1048,7 @@ data class PatchSettingsRequest(
     val defaultModel: String? = null,
     val defaultThinkingLevel: String? = null,
     val compactionTriggerPercent: Int? = null,
+    val servePort: Int? = null,
     val language: String? = null,
     val sendKey: String? = null,
     val sendWhileRunning: String? = null,

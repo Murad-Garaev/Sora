@@ -44,6 +44,7 @@ private fun io.github.sadami3066.sora.runtime.DispatchedCardRef.toPayloadElement
 internal fun Route.installSuperMemoryAndSettingsRoutes(
     controller: SoraController,
     serverScope: CoroutineScope,
+    sseHub: SseEventHub? = null,
 ) {
     // ── Sora Orchestrator ────────────────────────────────────────────────
     get("/v1/super/state") {
@@ -408,6 +409,17 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
         } else {
             controller.scope.launch {
                 runCatching { controller.superOrchestrator.send(text, images) }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        sseHub?.publish(
+                            "super_run_failed",
+                            SseEventPayload(
+                                type = "super_run_failed",
+                                sessionId = io.github.sadami3066.sora.runtime.SuperRuntime.SUPER_THREAD_SESSION_ID,
+                                text = err.message ?: err::class.simpleName ?: "Super turn failed",
+                            ),
+                        )
+                    }
             }
         }
         call.respond(HttpStatusCode.Accepted, HealthResponse(ok = true))
@@ -828,6 +840,10 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
 
     patch("/v1/settings") {
         val req = call.receive<PatchSettingsRequest>()
+        if (req.servePort != null && req.servePort !in 0..65535) {
+            call.respond(HttpStatusCode.BadRequest, ApiErrorResponse("servePort must be between 0 and 65535."))
+            return@patch
+        }
         val normalizedAvatar: String? = if (req.userAvatar != null && !req.clearUserAvatar) {
             val raw = req.userAvatar.trim()
             if (raw.isEmpty()) {
@@ -865,6 +881,7 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
                 defaultModel = req.defaultModel?.trim()?.takeIf { it.isNotEmpty() } ?: cur.defaultModel,
                 defaultThinkingLevel = nextThinking,
                 compactionTriggerPercent = req.compactionTriggerPercent?.coerceIn(50, 95) ?: cur.compactionTriggerPercent,
+                servePort = req.servePort ?: cur.servePort,
                 language = req.language?.trim()?.takeIf { it.isNotEmpty() } ?: cur.language,
                 sendKey = req.sendKey?.trim()?.takeIf { it.isNotEmpty() } ?: cur.sendKey,
                 sendWhileRunning = req.sendWhileRunning?.trim()?.takeIf { it.isNotEmpty() } ?: cur.sendWhileRunning,
@@ -941,20 +958,21 @@ internal fun Route.installSuperMemoryAndSettingsRoutes(
 
     get("/v1/providers") {
         val configuredIds = controller.configuredProviderIds()
-        val customIds = controller.customProviderStore.entries.value.map { it.id }.toSet()
+        val customById = controller.customProviderStore.entries.value.associateBy { it.id }
         val storedKeys = runCatching { controller.apiKeyStore.readAll() }.getOrDefault(emptyMap())
         val list = controller.providerCatalog.summaries.map { summary ->
+            val custom = customById[summary.id]
             val resolvedKey = storedKeys[summary.id]
             val envVal = HostSecretEnv.envSecretFallback("api_key_", summary.id)
-            val keyToMask = resolvedKey ?: envVal
-            val fromEnv = !envVal.isNullOrBlank() && (resolvedKey.isNullOrBlank() || resolvedKey == envVal)
+            val keyToMask = if (custom != null) custom.apiKey.takeIf { it.isNotBlank() } else (resolvedKey ?: envVal)
+            val fromEnv = custom == null && !envVal.isNullOrBlank() && (resolvedKey.isNullOrBlank() || resolvedKey == envVal)
             ProviderDto(
                 id = summary.id,
                 name = summary.name,
                 baseUrl = summary.baseUrl,
                 supportsApiKey = summary.supportsApiKey,
                 hasOAuth = summary.hasOAuth,
-                isCustom = summary.id in customIds,
+                isCustom = custom != null,
                 configured = summary.id in configuredIds,
                 keyHint = maskApiKey(keyToMask),
                 hasEnvKey = fromEnv,

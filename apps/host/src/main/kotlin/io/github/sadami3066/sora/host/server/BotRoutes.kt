@@ -676,21 +676,24 @@ internal fun Route.installBotRoutes(controller: SoraController) {
             return@get
         }
         val configuredIds = controller.configuredProviderIds()
-        val customIds = controller.customProviderStore.entries.value.map { it.id }.toSet()
+        val customById = controller.customProviderStore.entries.value.associateBy { it.id }
         val storedKeys = runCatching { controller.apiKeyStore.readAll() }.getOrDefault(emptyMap())
         val providers = controller.providerCatalog.summaries.filter { it.id in configuredIds }.map { summary ->
+            val custom = customById[summary.id]
             val resolvedKey = storedKeys[summary.id]
             val envVal = HostSecretEnv.envSecretFallback("api_key_", summary.id)
+            val keyToMask = if (custom != null) custom.apiKey.takeIf { it.isNotBlank() } else (resolvedKey ?: envVal)
+            val fromEnv = custom == null && !envVal.isNullOrBlank() && (resolvedKey.isNullOrBlank() || resolvedKey == envVal)
             ProviderDto(
                 id = summary.id,
                 name = summary.name,
                 baseUrl = summary.baseUrl,
                 supportsApiKey = summary.supportsApiKey,
                 hasOAuth = summary.hasOAuth,
-                isCustom = summary.id in customIds,
+                isCustom = custom != null,
                 configured = true,
-                keyHint = maskApiKey(resolvedKey ?: envVal),
-                hasEnvKey = !envVal.isNullOrBlank() && (resolvedKey.isNullOrBlank() || resolvedKey == envVal),
+                keyHint = maskApiKey(keyToMask),
+                hasEnvKey = fromEnv,
                 models = controller.providerCatalog.models(summary.id).map { m ->
                     ModelOptionDto(
                         id = m.id,

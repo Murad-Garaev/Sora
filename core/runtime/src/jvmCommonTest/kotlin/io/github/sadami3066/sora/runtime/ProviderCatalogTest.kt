@@ -38,7 +38,7 @@ class ProviderCatalogTest {
     @Test
     fun exposesAllBuiltinProviders() {
         val catalog = ProviderCatalog(transport, credentials)
-        assertEquals(42, catalog.summaries.size)
+        assertEquals(43, catalog.summaries.size)
         assertTrue(catalog.summaries.all { it.name.isNotBlank() })
         assertNotNull(catalog.summary(ProviderCatalog.DEFAULT_PROVIDER_ID))
     }
@@ -63,7 +63,7 @@ class ProviderCatalogTest {
     @Test
     fun mergesCustomProviders() {
         val catalog = ProviderCatalog(transport, credentials, listOf(customProviderConfig()))
-        assertEquals(43, catalog.summaries.size)
+        assertEquals(44, catalog.summaries.size)
         assertEquals("Custom Test", catalog.summary("custom-test")?.name)
         assertEquals(listOf("custom-model"), catalog.models("custom-test").map { it.id })
         assertNotNull(catalog.sdkModel("custom-test", "custom-model"))
@@ -89,7 +89,7 @@ class ProviderCatalogTest {
                 ),
             ),
         )
-        assertEquals(43, catalog.summaries.size)
+        assertEquals(44, catalog.summaries.size)
         assertNotNull(catalog.summary("custom-valid"))
         assertEquals(null, catalog.summary("custom-broken"))
     }
@@ -97,16 +97,16 @@ class ProviderCatalogTest {
     @Test
     fun updatesCustomProvidersAtRuntime() {
         val catalog = ProviderCatalog(transport, credentials)
-        assertEquals(42, catalog.summaries.size)
+        assertEquals(43, catalog.summaries.size)
         assertEquals(emptyList<String>(), catalog.customSdkProviders().map { it.id })
         catalog.setCustomProviders(listOf(customProviderConfig()))
-        assertEquals(43, catalog.summaries.size)
+        assertEquals(44, catalog.summaries.size)
         assertEquals(listOf("custom-model"), catalog.models("custom-test").map { it.id })
         assertNotNull(catalog.sdkModel("custom-test", "custom-model"))
         assertEquals(listOf("custom-test"), catalog.customSdkProviders().map { it.id })
         assertEquals(listOf("custom-model"), catalog.customSdkProviders().single().models.map { it.id })
         catalog.setCustomProviders(emptyList())
-        assertEquals(42, catalog.summaries.size)
+        assertEquals(43, catalog.summaries.size)
         assertEquals(null, catalog.summary("custom-test"))
         assertEquals(null, catalog.sdkModel("custom-test", "custom-model"))
         assertEquals(emptyList<String>(), catalog.customSdkProviders().map { it.id })
@@ -165,5 +165,17 @@ class ProviderCatalogTest {
         val catalog = ProviderCatalog(transport, credentials)
         val default = catalog.resolveConfig(ModelConfig())
         assertTrue(default.thinkingLevel in catalog.models(default.providerId).first { it.id == default.modelId }.thinkingLevels)
+    }
+
+    @Test
+    fun exposesV111CatalogModelsAndProviders() {
+        val catalog = ProviderCatalog(transport, credentials)
+        assertTrue(catalog.models("openai").any { it.id == "gpt-6.3-astra" })
+        val codexAstra = catalog.models("openai-codex").first { it.id == "gpt-6.3-astra" }
+        assertTrue(ThinkingLevel.OFF !in codexAstra.thinkingLevels)
+        assertTrue(catalog.models("anthropic").any { it.id == "claude-opus-5-6" })
+        val geminiHelium = catalog.models("google").first { it.id == "gemini-helium" }
+        assertTrue(ThinkingLevel.XHIGH in geminiHelium.thinkingLevels)
+        assertNotNull(catalog.summary("qwen-token-plan-individual-cn"))
     }
 }
